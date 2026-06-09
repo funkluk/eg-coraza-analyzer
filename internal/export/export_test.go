@@ -76,3 +76,43 @@ func TestGenerateNoMarks(t *testing.T) {
 		t.Errorf("expected empty-marks message, got:\n%s", out)
 	}
 }
+
+// vMethod builds a 911100 method-enforcement violation for the given method.
+func vMethod(method string) model.Violation {
+	return model.Violation{RuleID: "911100", Match: model.Match{Name: "REQUEST_METHOD", Value: method}}
+}
+
+func TestGenerateMethodEnforcement(t *testing.T) {
+	fp := model.NewFPSet()
+	// Two requests on the same path triggering 911100 with PUT and DELETE.
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/rest/x", vMethod("PUT")),
+		markedReq(fp, "h1", "/rest/x", vMethod("DELETE")),
+	}
+	out := Generate(model.Build(reqs), fp, 1000)
+
+	if !strings.Contains(out, "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS DELETE PUT'") {
+		t.Errorf("expected setvar with defaults + DELETE PUT, got:\n%s", out)
+	}
+	if strings.Contains(out, "ruleRemoveTargetById=911100") {
+		t.Errorf("911100 should NOT use ruleRemoveTargetById:\n%s", out)
+	}
+}
+
+func TestGenerateMethodPlusOtherRule(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/rest/x",
+			vMethod("PUT"),
+			v("942100", "ARGS_POST", "q"),
+		),
+	}
+	out := Generate(model.Build(reqs), fp, 1000)
+
+	if !strings.Contains(out, "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT'") {
+		t.Errorf("missing method setvar:\n%s", out)
+	}
+	if !strings.Contains(out, "ctl:ruleRemoveTargetById=942100;ARGS_POST:q") {
+		t.Errorf("missing ctl directive for other rule:\n%s", out)
+	}
+}

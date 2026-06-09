@@ -150,6 +150,7 @@ func Parse(r io.Reader) ([]*model.Request, error) {
 					Message:  vr.Message,
 					Severity: vr.Severity,
 					Paranoia: paranoiaLevel(vr.Tags),
+					Detail:   vr.Data,
 					Match: model.Match{
 						Name:  vr.Match.Name,
 						Key:   vr.Match.Key,

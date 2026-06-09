@@ -49,7 +49,8 @@ func main() {
 	}
 
 	fp := model.NewFPSet()
-	prog := tea.NewProgram(tui.New(ds, fp, *startID), tea.WithAltScreen())
+	review := model.NewReviewSet()
+	prog := tea.NewProgram(tui.New(ds, fp, review, *startID), tea.WithAltScreen())
 	final, err := prog.Run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)

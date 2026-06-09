@@ -11,24 +11,67 @@ import (
 	"eg-coraza-analyzer/internal/model"
 )
 
-// directives builds the ordered, de-duplicated ctl:ruleRemoveTargetById list
-// for one path's marked violations.
+// methodEnforcementRule (CRS 911100) blocks HTTP methods that are not in
+// tx.allowed_methods. The correct exception is not to disable the rule but to
+// widen the allowed-methods list, so the offending method(s) are appended to
+// the defaults via setvar.
+const methodEnforcementRule = "911100"
+
+// defaultAllowedMethods is the CRS default tx.allowed_methods value.
+var defaultAllowedMethods = []string{"GET", "HEAD", "POST", "OPTIONS"}
+
+// directives builds the ordered seclang directives for one path's marked
+// violations.
 //
-// Every (ruleID, collection, key) is emitted at most once. If a (ruleID,
-// collection) appears with an empty key (a broad target removal), the
-// key-specific variants for that same rule+collection are dropped, since the
-// broad form already covers them.
+//   - Rule 911100 (method enforcement) is handled specially: the offending
+//     methods (from match.value) are added to the defaults in a single
+//     setvar:'tx.allowed_methods=...' directive.
+//   - Every other (ruleID, collection, key) becomes a ctl:ruleRemoveTargetById
+//     directive, emitted at most once. If a (ruleID, collection) appears with an
+//     empty key (a broad target removal), the key-specific variants for that
+//     same rule+collection are dropped, since the broad form already covers them.
 func directives(viols []model.Violation) []string {
+	var out []string
+
+	// 911100: collect offending methods, emit one setvar with defaults + extras.
+	extra := map[string]bool{}
+	for _, v := range viols {
+		if v.RuleID != methodEnforcementRule {
+			continue
+		}
+		if mth := strings.ToUpper(strings.TrimSpace(v.Match.Value)); mth != "" {
+			extra[mth] = true
+		}
+	}
+	if len(extra) > 0 {
+		methods := append([]string{}, defaultAllowedMethods...)
+		for _, d := range defaultAllowedMethods {
+			delete(extra, d)
+		}
+		var rest []string
+		for m := range extra {
+			rest = append(rest, m)
+		}
+		sort.Strings(rest)
+		methods = append(methods, rest...)
+		out = append(out, "setvar:'tx.allowed_methods="+strings.Join(methods, " ")+"'")
+	}
+
 	broad := map[[2]string]bool{}
 	for _, v := range viols {
+		if v.RuleID == methodEnforcementRule {
+			continue
+		}
 		if v.Match.Name != "" && v.Match.Key == "" {
 			broad[[2]string{v.RuleID, v.Match.Name}] = true
 		}
 	}
 
-	var out []string
 	seen := map[[3]string]bool{}
 	for _, v := range viols {
+		if v.RuleID == methodEnforcementRule {
+			continue
+		}
 		rid := v.RuleID
 		name := v.Match.Name
 		k := v.Match.Key

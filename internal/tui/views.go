@@ -16,8 +16,7 @@ var (
 	markStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("46"))
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	hiScore     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203"))
-	blockStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	labelStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("110"))
 )
 
 func (m Model) View() string {
@@ -29,24 +28,30 @@ func (m Model) View() string {
 		return m.viewVhost()
 	case screenSection:
 		return m.viewSection()
-	case screenDetails:
-		return m.viewDetails()
+	case screenRequests:
+		return m.viewRequests()
+	case screenRequestDetail:
+		return m.viewRequestDetail()
 	case screenExport:
 		return m.viewExport()
 	}
 	return ""
 }
 
-// frame stitches a title, a body (already windowed to bodyHeight lines), and a
-// footer into a full screen.
-func (m Model) frame(title string, bodyLines []string, footer string) string {
+// frame stitches a title, an optional column-header row, a body (windowed to
+// contentRows lines), and a footer into a full screen.
+func (m Model) frame(title, header string, body []string, footer string) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(title))
 	b.WriteString("\n\n")
-	body := m.bodyHeight()
-	for i := 0; i < body; i++ {
-		if i < len(bodyLines) {
-			b.WriteString(bodyLines[i])
+	if header != "" {
+		b.WriteString(headerStyle.Render(header))
+		b.WriteString("\n")
+	}
+	rows := m.contentRows(header != "")
+	for i := 0; i < rows; i++ {
+		if i < len(body) {
+			b.WriteString(body[i])
 		}
 		b.WriteString("\n")
 	}
@@ -58,9 +63,13 @@ func (m Model) frame(title string, bodyLines []string, footer string) string {
 	return b.String()
 }
 
-// bodyHeight is the number of body rows: total height minus title(2) and footer(1).
-func (m Model) bodyHeight() int {
+// contentRows is the number of body rows: total height minus title(2),
+// footer(1), and the column header(1) when present.
+func (m Model) contentRows(hasHeader bool) int {
 	h := m.height - 3
+	if hasHeader {
+		h--
+	}
 	if h < 1 {
 		return 1
 	}
@@ -70,6 +79,9 @@ func (m Model) bodyHeight() int {
 // window returns the [start,end) slice of indices to display so that cursor is
 // visible within viewH rows.
 func window(total, cursor, viewH int) (int, int) {
+	if viewH < 1 {
+		viewH = 1
+	}
 	if total <= viewH {
 		return 0, total
 	}
@@ -83,33 +95,86 @@ func window(total, cursor, viewH int) (int, int) {
 	return start, start + viewH
 }
 
-func cur(s string, selected bool) string {
+// listLine renders one list row with a selection arrow / dim styling. statusPre
+// is the per-row status column (analyzed/FP marks); cols is the plain,
+// width-aligned column text.
+func listLine(selected, dim bool, statusPre, cols string) string {
+	arrow := "  "
 	if selected {
-		return cursorStyle.Render("▸ " + s)
+		arrow = "▸ "
 	}
-	return "  " + s
+	text := arrow + statusPre + cols
+	switch {
+	case selected:
+		return cursorStyle.Render(text)
+	case dim:
+		return dimStyle.Render(text)
+	default:
+		return text
+	}
+}
+
+const footerCounts = "FP: %d · Analyzed: %d   (✓ analyzed · * FP-marked)"
+
+func (m Model) counts() string {
+	return fmt.Sprintf(footerCounts, m.fp.Count(), m.review.Count())
+}
+
+// reqMarks returns the 3-char status prefix (analyzed, FP, space) for a request.
+func (m Model) reqMarks(r *model.Request) string {
+	a := " "
+	if m.review.IsAnalyzed(r) {
+		a = "✓"
+	}
+	f := " "
+	if n := m.fpCount(r); n > 0 {
+		if n == len(r.Violations) {
+			f = "*"
+		} else {
+			f = "·"
+		}
+	}
+	return a + f + " "
+}
+
+func (m Model) fpCount(r *model.Request) int {
+	n := 0
+	for _, v := range r.Violations {
+		if m.fp.IsMarked(r, v) {
+			n++
+		}
+	}
+	return n
+}
+
+func respText(r *model.Request) string {
+	if r.Blocked {
+		return fmt.Sprintf("%d BLOCKED", r.ResponseCode)
+	}
+	return fmt.Sprintf("%d", r.ResponseCode)
 }
 
 // ── Vhost screen ──────────────────────────────────────────────────────────
 
 func (m Model) viewVhost() string {
 	title := fmt.Sprintf("WAF Analyzer — vhosts   (%d requests total)", m.ds.TotalRequests())
+	header := "  " + fmt.Sprintf("%-45s %9s %9s %9s", "VHOST", "VIOLATED", "CLEAN", "TOTAL")
+
 	var lines []string
 	if len(m.ds.Vhosts) == 0 {
 		lines = append(lines, dimStyle.Render("  no requests parsed"))
 	}
-	start, end := window(len(m.ds.Vhosts), m.vhostCur, m.bodyHeight())
+	start, end := window(len(m.ds.Vhosts), m.vhostCur, m.contentRows(true))
 	for i := start; i < end; i++ {
 		v := m.ds.Vhosts[i]
-		row := fmt.Sprintf("%-45s  violated %5d   clean %5d   total %5d",
-			truncate(v.Name, 45), v.Violated(), v.Clean(), v.Total())
-		lines = append(lines, cur(row, i == m.vhostCur))
+		cols := fmt.Sprintf("%-45s %9d %9d %9d", truncate(v.Name, 45), v.Violated(), v.Clean(), v.Total())
+		lines = append(lines, listLine(i == m.vhostCur, false, "", cols))
 	}
-	footer := fmt.Sprintf("↑/↓ move · enter open · g export · q quit   |   FP marked: %d", m.fp.Count())
-	return m.frame(title, lines, footer)
+	footer := "↑/↓ move · enter open · g export · q quit   |   " + m.counts()
+	return m.frame(title, header, lines, footer)
 }
 
-// ── Section screen ──────────────────────────────────────────────────────────
+// ── Section screen (paths or score-sorted requests) ─────────────────────────
 
 func (m Model) viewSection() string {
 	modeName := "by path"
@@ -119,97 +184,146 @@ func (m Model) viewSection() string {
 	title := fmt.Sprintf("%s — %s   (total %d · violated %d · clean %d)",
 		truncate(m.vhost.Name, 40), modeName, m.vhost.Total(), m.vhost.Violated(), m.vhost.Clean())
 
+	var header string
 	var lines []string
 	n := m.sectionLen()
-	start, end := window(n, m.sectionCur, m.bodyHeight())
+	start, end := window(n, m.sectionCur, m.contentRows(true))
+
 	if m.mode == byPath {
+		header = "     " + fmt.Sprintf("%-50s %10s %6s %6s  %s", "PATH", "VIOLATIONS", "SCORE", "REQS", "ANALYZED")
 		for i := start; i < end; i++ {
 			g := m.pathGroups[i]
-			row := fmt.Sprintf("%-50s  reqs %4d   score %s   hits %4d",
-				truncate(g.Path, 50), len(g.Requests), scoreCell(g.TopScore()), g.Hits())
-			lines = append(lines, cur(row, i == m.sectionCur))
+			done, total := m.review.PathProgress(g)
+			pre := m.pathMarks(g, done, total)
+			cols := fmt.Sprintf("%-50s %10d %6d %6d  %d/%d",
+				truncate(g.Path, 50), g.Hits(), g.TopScore(), len(g.Requests), done, total)
+			lines = append(lines, listLine(i == m.sectionCur, done == total && total > 0, pre, cols))
 		}
 	} else {
+		header = "     " + fmt.Sprintf("%6s %-7s %-46s %4s  %s", "SCORE", "METHOD", "URI", "VIOL", "RESP")
 		for i := start; i < end; i++ {
 			r := m.scoreReqs[i]
-			row := fmt.Sprintf("score %s  %-6s %-45s  %s",
-				scoreCell(r.InboundScore), r.Method, truncate(r.URI, 45), respCell(r))
-			lines = append(lines, cur(row, i == m.sectionCur))
+			cols := fmt.Sprintf("%6d %-7s %-46s %4d  %s",
+				r.InboundScore, r.Method, truncate(r.URI, 46), len(r.Violations), respText(r))
+			lines = append(lines, listLine(i == m.sectionCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 		}
 	}
-	footer := fmt.Sprintf("↑/↓ move · enter details · s toggle path/score · esc back · g export   |   FP: %d", m.fp.Count())
-	return m.frame(title, lines, footer)
+	footer := "↑/↓ · enter open · s path/score · f/F/A mark FP · space analyzed · esc back · g export | " + m.counts()
+	return m.frame(title, header, lines, footer)
 }
 
-func scoreCell(s int) string {
-	txt := fmt.Sprintf("%3d", s)
-	if s >= 5 {
-		return hiScore.Render(txt)
+// pathMarks returns the 3-char status prefix for a path row.
+func (m Model) pathMarks(g *model.PathGroup, done, total int) string {
+	a := " "
+	if total > 0 && done == total {
+		a = "✓"
+	} else if done > 0 {
+		a = "·"
 	}
-	return txt
+	f := " "
+	full, any := 0, 0
+	for _, r := range g.Requests {
+		c := m.fpCount(r)
+		if c > 0 {
+			any++
+		}
+		if c == len(r.Violations) && len(r.Violations) > 0 {
+			full++
+		}
+	}
+	if full == len(g.Requests) && len(g.Requests) > 0 {
+		f = "*"
+	} else if any > 0 {
+		f = "·"
+	}
+	return a + f + " "
 }
 
-func respCell(r *model.Request) string {
-	txt := fmt.Sprintf("%d", r.ResponseCode)
-	if r.Blocked {
-		return blockStyle.Render(txt + " blocked")
-	}
-	return txt
-}
+// ── Request-list screen (requests on a path) ────────────────────────────────
 
-// ── Details screen ──────────────────────────────────────────────────────────
-
-func (m Model) viewDetails() string {
-	pathLabel := ""
-	if m.detailGroup != nil {
-		pathLabel = m.detailGroup.Path
-	}
+func (m Model) viewRequests() string {
 	title := fmt.Sprintf("%s — %s   (%d request(s))",
-		truncate(m.vhost.Name, 30), truncate(pathLabel, 40), len(m.detailReqs))
+		truncate(m.vhost.Name, 30), truncate(m.reqGroup.Path, 45), len(m.reqList))
+	header := "     " + fmt.Sprintf("%6s %-7s %-46s %4s  %s", "SCORE", "METHOD", "URI", "VIOL", "RESP")
 
 	var lines []string
-	start, end := window(len(m.detailRows), m.detailCur, m.bodyHeight())
+	start, end := window(len(m.reqList), m.reqCur, m.contentRows(true))
 	for i := start; i < end; i++ {
-		row := m.detailRows[i]
-		selected := i == m.detailCur
-		if row.vidx < 0 {
-			r := row.req
-			head := fmt.Sprintf("● %-6s %-40s  score %s  %s  %s",
-				r.Method, truncate(r.URI, 40), scoreCell(r.InboundScore), respCell(r), dimStyle.Render(r.ClientIP))
-			if selected {
-				lines = append(lines, cursorStyle.Render("▸ "+head))
-			} else {
-				lines = append(lines, "  "+headerStyle.Render(head))
-			}
-			lines = append(lines, dimStyle.Render("    request-id "+row.req.ID))
-		} else {
-			v := row.req.Violations[row.vidx]
-			marked := m.fp.IsMarked(row.req, v)
-			box := "[ ]"
-			if marked {
-				box = markStyle.Render("[✓]")
-			}
-			target := v.Match.Name
-			if v.Match.Key != "" {
-				target += ":" + v.Match.Key
-			}
-			line := fmt.Sprintf("%s rule %s  PL%d  %s", box, v.RuleID, v.Paranoia, truncate(v.Message, 50))
-			sub := fmt.Sprintf("        cat %s  ·  match %s = %s",
-				truncate(v.Category, 28), target, truncate(v.Match.Value, 30))
-			lines = append(lines, cur("  "+line, selected))
-			lines = append(lines, dimStyle.Render(sub))
-		}
+		r := m.reqList[i]
+		cols := fmt.Sprintf("%6d %-7s %-46s %4d  %s",
+			r.InboundScore, r.Method, truncate(r.URI, 46), len(r.Violations), respText(r))
+		lines = append(lines, listLine(i == m.reqCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 	}
-	footer := fmt.Sprintf("↑/↓ move · f mark violation · F mark request · A mark all on path · esc back · g export   |   FP: %d", m.fp.Count())
-	return m.frame(title, lines, footer)
+	footer := "↑/↓ · enter detail · f/F mark FP · A path FP · space analyzed · esc back · g export | " + m.counts()
+	return m.frame(title, header, lines, footer)
 }
 
-// ── Export screen ──────────────────────────────────────────────────────────
+// ── Request-detail screen (one request's violations) ────────────────────────
+
+func (m Model) viewRequestDetail() string {
+	r := m.detailReq
+	title := fmt.Sprintf("%s — %s", truncate(r.Method+" "+r.URI, 60), respText(r))
+
+	analyzed := "no"
+	if m.review.IsAnalyzed(r) {
+		analyzed = markStyle.Render("yes")
+	}
+	info := []string{
+		label("Vhost", r.Vhost),
+		label("URI", r.URI),
+		label("Client", r.ClientIP),
+		label("Request-ID", r.ID),
+		label("Score", fmt.Sprintf("inbound %d · outbound %d", r.InboundScore, r.OutboundScore)),
+		label("Analyzed", analyzed),
+		label("Violations", fmt.Sprintf("%d", len(r.Violations))),
+	}
+
+	body := append([]string{}, info...)
+	body = append(body, "")
+	body = append(body, headerStyle.Render("  "+fmt.Sprintf("%-4s%-9s%-4s%-24s%s", "FP", "RULE", "PL", "CATEGORY", "MESSAGE")))
+
+	avail := m.contentRows(false) - len(body)
+	pairs := avail / 2
+	start, end := window(len(r.Violations), m.detailCur, pairs)
+	for i := start; i < end; i++ {
+		v := r.Violations[i]
+		box := "[ ]"
+		if m.fp.IsMarked(r, v) {
+			box = "[✓]"
+		}
+		plstr := fmt.Sprintf("PL%d", v.Paranoia)
+		main := fmt.Sprintf("%-4s%-9s%-4s%-24s%s", box, v.RuleID, plstr, truncate(v.Category, 23), truncate(v.Message, 40))
+		if i == m.detailCur {
+			main = cursorStyle.Render("▸ " + main)
+		} else {
+			main = "  " + main
+		}
+		target := v.Match.Name
+		if v.Match.Key != "" {
+			target += ":" + v.Match.Key
+		}
+		detail := v.Detail
+		if detail == "" {
+			detail = fmt.Sprintf("match %s = %s", target, v.Match.Value)
+		} else {
+			detail = fmt.Sprintf("match %s · %s", target, detail)
+		}
+		body = append(body, main, dimStyle.Render("      "+truncate(detail, max0(m.width-8))))
+	}
+	footer := "↑/↓ violation · f viol FP · F req FP · A path FP · space analyzed · esc back · g export | " + m.counts()
+	return m.frame(title, "", body, footer)
+}
+
+func label(k, v string) string {
+	return "  " + labelStyle.Render(fmt.Sprintf("%-11s", k)) + ": " + v
+}
+
+// ── Export screen ───────────────────────────────────────────────────────────
 
 func (m Model) viewExport() string {
-	title := "Generated seclang exceptions  (copied on quit)"
+	title := "Generated seclang exceptions  (printed to terminal on quit)"
 	allLines := strings.Split(strings.TrimRight(m.exportText, "\n"), "\n")
-	bh := m.bodyHeight()
+	bh := m.contentRows(false)
 	maxScroll := max0(len(allLines) - bh)
 	scroll := clamp(m.exportScroll, 0, maxScroll)
 	var lines []string
@@ -217,10 +331,13 @@ func (m Model) viewExport() string {
 		lines = append(lines, allLines[i])
 	}
 	footer := "↑/↓ scroll · esc back · q quit (exceptions print to terminal)"
-	return m.frame(title, lines, footer)
+	return m.frame(title, "", lines, footer)
 }
 
 func truncate(s string, n int) string {
+	if n < 0 {
+		n = 0
+	}
 	if len(s) <= n {
 		return s
 	}

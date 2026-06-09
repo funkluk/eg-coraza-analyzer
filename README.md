@@ -4,9 +4,10 @@ Interactive TUI for analyzing Envoy + Coraza (OWASP CRS) WAF logs and generating
 seclang rule exceptions.
 
 It correlates each Envoy access-log line with the Coraza rule-trigger lines that
-share its request id (order-independent), lets you browse violations by vhost,
-URI path, or anomaly score, mark false positives, and generate copy-pasteable
-`SecRule ... ctl:ruleRemoveTargetById=...` exceptions per vhost.
+share its request id (order-independent), lets you drill down vhost → path →
+request → violation, mark false positives, track which requests you've already
+analyzed, and generate copy-pasteable `SecRule ... ctl:ruleRemoveTargetById=...`
+exceptions per vhost.
 
 CRS aggregation rules (`949*`, `959*`, `980*`) are hidden from the violation
 lists but their score is shown.
@@ -23,24 +24,55 @@ With no argument it reads `eg-coraza.log` in the current directory.
 
 ## Navigation
 
-| Screen   | Keys                                                                    |
-|----------|-------------------------------------------------------------------------|
-| All      | `↑/↓` `j/k` move · `enter` open · `esc`/`←` back · `g` export · `q` quit |
-| Vhosts   | total / violated / clean request counts per vhost                        |
-| Sections | `s` toggle **by path** ⇄ **by anomaly score**                            |
-| Details  | `f` mark focused violation · `F` mark whole request · `A` mark all on path |
-| Export   | `↑/↓` scroll · `esc` back · `q` quit                                     |
+```
+Vhosts ─enter→ Section ─enter→ Requests ─enter→ Request detail
+                  │ (by path)                       (one request,
+                  │                                  its violations)
+                  └ by score: Section ─enter→ Request detail (directly)
+```
 
-False-positive marks are **in-memory only** — generate the export (`g`) before
-quitting. On exit, the generated exceptions are also printed to stdout so they
-land in your terminal scrollback for copy-paste.
+| Screen         | Keys                                                                       |
+|----------------|----------------------------------------------------------------------------|
+| All            | `↑/↓` `j/k` move · `enter`/`→` open · `esc`/`←` back · `g` export · `q` quit |
+| Vhosts         | columns: VIOLATED / CLEAN / TOTAL requests                                  |
+| Section        | `s` toggle **by path** ⇄ **by anomaly score**                              |
+| Request list   | one row per request; columns SCORE / METHOD / URI / VIOL / RESP            |
+| Request detail | per-request fields + one row per violation (rule, PL, category, match, data)|
+| Export         | `↑/↓` scroll · `esc` back · `q` quit                                       |
+
+**False-positive marking** (`f`/`F`/`A`) — drives the generated exceptions:
+- `f` — on the request-detail screen marks the **focused violation**; on list
+  screens it marks the **whole focused request**.
+- `F` — mark the whole focused request.
+- `A` — mark every violation on the current path.
+
+**Analyzed tracking** (`space` / `m`) — independent of FP marks; just records what
+you've reviewed so you can work through a noisy log methodically. Marks a request
+(or a whole path, from the path list) analyzed. Analyzed rows show a `✓` and dim;
+paths show an `n/m analyzed` progress counter. Row status prefix: `✓` analyzed,
+`*` fully FP-marked (`·` = partial). Footer shows live `FP` and `Analyzed` counts.
+
+Both FP and analyzed marks are **in-memory only** — generate the export (`g`)
+before quitting. On exit, the generated exceptions are also printed to stdout so
+they land in your terminal scrollback for copy-paste. (Analyzed marks do not
+affect the export.)
 
 ## Layout
 
 - `internal/parse` — log → correlated `[]Request`
-- `internal/model` — domain types, vhost/path aggregation, FP mark set
+- `internal/model` — domain types, vhost/path aggregation, FP mark set (`fpset.go`),
+  analyzed/review set (`review.go`)
 - `internal/export` — false-positive marks → seclang exceptions
 - `internal/tui` — Bubble Tea screens & key handling
 
 The export directive de-duplication mirrors the logic in
 `../k8s-demo-cluster/waf-analyze2.py`.
+
+### Special-cased rules
+
+Some rules need a different exception than disabling a target:
+
+- **911100** (method enforcement) — instead of `ctl:ruleRemoveTargetById`, the
+  offending HTTP method(s) are appended to the CRS defaults in a single
+  `setvar:'tx.allowed_methods=GET HEAD POST OPTIONS <extra…>'` directive
+  (offending methods read from the violation's `match.value`).

@@ -1,6 +1,6 @@
-// Package tui implements the interactive Bubble Tea front-end: a three-screen
-// drill-down (vhosts -> sections -> details) with false-positive marking and
-// on-demand seclang export.
+// Package tui implements the interactive Bubble Tea front-end: a drill-down
+// (vhosts -> sections -> requests -> request detail) with false-positive
+// marking, an "analyzed" review tracker, and on-demand seclang export.
 package tui
 
 import (
@@ -15,7 +15,8 @@ type screen int
 const (
 	screenVhost screen = iota
 	screenSection
-	screenDetails
+	screenRequests
+	screenRequestDetail
 	screenExport
 )
 
@@ -26,17 +27,11 @@ const (
 	byScore
 )
 
-// detailRow is one selectable line on the details screen: a request header
-// (vidx == -1) or one of its violations (vidx >= 0).
-type detailRow struct {
-	req  *model.Request
-	vidx int
-}
-
 // Model is the root Bubble Tea model.
 type Model struct {
 	ds      *model.Dataset
 	fp      *model.FPSet
+	review  *model.ReviewSet
 	startID int
 
 	screen    screen
@@ -55,10 +50,15 @@ type Model struct {
 	scoreReqs  []*model.Request
 	sectionCur int
 
-	// details screen
-	detailReqs  []*model.Request
+	// request-list screen
+	reqGroup *model.PathGroup
+	reqList  []*model.Request
+	reqCur   int
+
+	// request-detail screen (cursor is over the request's violations)
+	detailReq   *model.Request
 	detailGroup *model.PathGroup
-	detailRows  []detailRow
+	detailBack  screen // where esc returns to (section or requests)
 	detailCur   int
 
 	// export screen
@@ -68,8 +68,8 @@ type Model struct {
 }
 
 // New builds the initial model.
-func New(ds *model.Dataset, fp *model.FPSet, startID int) Model {
-	return Model{ds: ds, fp: fp, startID: startID, screen: screenVhost}
+func New(ds *model.Dataset, fp *model.FPSet, review *model.ReviewSet, startID int) Model {
+	return Model{ds: ds, fp: fp, review: review, startID: startID, screen: screenVhost}
 }
 
 // FinalExport returns the most recently generated export, for printing to
@@ -116,8 +116,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateVhost(msg)
 	case screenSection:
 		return m.updateSection(msg)
-	case screenDetails:
-		return m.updateDetails(msg)
+	case screenRequests:
+		return m.updateRequests(msg)
+	case screenRequestDetail:
+		return m.updateRequestDetail(msg)
 	case screenExport:
 		return m.updateExport(msg)
 	}
@@ -134,6 +136,30 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
+func max0(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// fpState renders the status line after a toggle.
+func fpState(what string, on bool) string {
+	if on {
+		return "Marked " + what + " as false positive"
+	}
+	return "Unmarked " + what
+}
+
+func analyzedState(what string, on bool) string {
+	if on {
+		return "Marked " + what + " analyzed"
+	}
+	return "Unmarked " + what + " (not analyzed)"
+}
+
+// ── Vhost screen ──────────────────────────────────────────────────────────
+
 func (m Model) updateVhost(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := len(m.ds.Vhosts)
 	switch msg.String() {
@@ -141,15 +167,14 @@ func (m Model) updateVhost(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.vhostCur = clamp(m.vhostCur-1, 0, max0(n-1))
 	case "down", "j":
 		m.vhostCur = clamp(m.vhostCur+1, 0, max0(n-1))
-	case "home", "g g":
+	case "home":
 		m.vhostCur = 0
 	case "end":
 		m.vhostCur = max0(n - 1)
 	case "enter", "l", "right":
-		if n == 0 {
-			return m, nil
+		if n > 0 {
+			m.openSection(m.ds.Vhosts[m.vhostCur])
 		}
-		m.openSection(m.ds.Vhosts[m.vhostCur])
 	}
 	return m, nil
 }
@@ -162,6 +187,8 @@ func (m *Model) openSection(v *model.Vhost) {
 	m.sectionCur = 0
 	m.screen = screenSection
 }
+
+// ── Section screen (paths or score-sorted requests) ─────────────────────────
 
 func (m Model) sectionLen() int {
 	if m.mode == byPath {
@@ -190,42 +217,105 @@ func (m Model) updateSection(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if n == 0 {
 			return m, nil
 		}
-		m.openDetails()
+		if m.mode == byPath {
+			g := m.pathGroups[m.sectionCur]
+			m.reqGroup = g
+			m.reqList = g.Requests
+			m.reqCur = 0
+			m.screen = screenRequests
+		} else {
+			r := m.scoreReqs[m.sectionCur]
+			m.openRequestDetail(r, m.vhost.GroupForPath(r.URI), screenSection)
+		}
+	case "f", "F", "A":
+		if n == 0 {
+			return m, nil
+		}
+		if m.mode == byPath {
+			g := m.pathGroups[m.sectionCur]
+			m.fp.MarkPath(g)
+			m.statusMsg = "Marked all violations on path " + g.Path + " as false positive"
+		} else {
+			r := m.scoreReqs[m.sectionCur]
+			if msg.String() == "A" {
+				g := m.vhost.GroupForPath(r.URI)
+				m.fp.MarkPath(g)
+				m.statusMsg = "Marked all violations on path " + g.Path + " as false positive"
+			} else {
+				m.fp.MarkRequest(r)
+				m.statusMsg = "Marked request as false positive"
+			}
+		}
+	case " ", "m":
+		if n == 0 {
+			return m, nil
+		}
+		if m.mode == byPath {
+			g := m.pathGroups[m.sectionCur]
+			on := m.review.TogglePath(g)
+			m.statusMsg = analyzedState("path "+g.Path, on)
+		} else {
+			r := m.scoreReqs[m.sectionCur]
+			on := m.review.Toggle(r)
+			m.statusMsg = analyzedState("request", on)
+		}
 	}
 	return m, nil
 }
 
-func (m *Model) openDetails() {
-	if m.mode == byPath {
-		g := m.pathGroups[m.sectionCur]
-		m.detailGroup = g
-		m.detailReqs = g.Requests
-	} else {
-		r := m.scoreReqs[m.sectionCur]
-		m.detailReqs = []*model.Request{r}
-		m.detailGroup = m.vhost.GroupForPath(r.URI)
-	}
-	m.rebuildDetailRows()
-	m.detailCur = 0
-	m.screen = screenDetails
-}
+// ── Request-list screen (requests on a path) ────────────────────────────────
 
-func (m *Model) rebuildDetailRows() {
-	rows := make([]detailRow, 0)
-	for _, r := range m.detailReqs {
-		rows = append(rows, detailRow{req: r, vidx: -1})
-		for i := range r.Violations {
-			rows = append(rows, detailRow{req: r, vidx: i})
-		}
-	}
-	m.detailRows = rows
-}
-
-func (m Model) updateDetails(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	n := len(m.detailRows)
+func (m Model) updateRequests(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.reqList)
 	switch msg.String() {
 	case "esc", "backspace", "h", "left":
 		m.screen = screenSection
+	case "up", "k":
+		m.reqCur = clamp(m.reqCur-1, 0, max0(n-1))
+	case "down", "j":
+		m.reqCur = clamp(m.reqCur+1, 0, max0(n-1))
+	case "home":
+		m.reqCur = 0
+	case "end":
+		m.reqCur = max0(n - 1)
+	case "enter", "l", "right":
+		if n > 0 {
+			m.openRequestDetail(m.reqList[m.reqCur], m.reqGroup, screenRequests)
+		}
+	case "f", "F":
+		if n > 0 {
+			m.fp.MarkRequest(m.reqList[m.reqCur])
+			m.statusMsg = "Marked request as false positive"
+		}
+	case "A":
+		if m.reqGroup != nil {
+			m.fp.MarkPath(m.reqGroup)
+			m.statusMsg = "Marked all violations on path " + m.reqGroup.Path + " as false positive"
+		}
+	case " ", "m":
+		if n > 0 {
+			on := m.review.Toggle(m.reqList[m.reqCur])
+			m.statusMsg = analyzedState("request", on)
+		}
+	}
+	return m, nil
+}
+
+// ── Request-detail screen (one request's violations) ────────────────────────
+
+func (m *Model) openRequestDetail(r *model.Request, g *model.PathGroup, back screen) {
+	m.detailReq = r
+	m.detailGroup = g
+	m.detailBack = back
+	m.detailCur = 0
+	m.screen = screenRequestDetail
+}
+
+func (m Model) updateRequestDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.detailReq.Violations)
+	switch msg.String() {
+	case "esc", "backspace", "h", "left":
+		m.screen = m.detailBack
 	case "up", "k":
 		m.detailCur = clamp(m.detailCur-1, 0, max0(n-1))
 	case "down", "j":
@@ -236,28 +326,26 @@ func (m Model) updateDetails(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.detailCur = max0(n - 1)
 	case "f":
 		if n > 0 {
-			row := m.detailRows[m.detailCur]
-			if row.vidx >= 0 {
-				on := m.fp.Toggle(row.req, row.req.Violations[row.vidx])
-				m.statusMsg = stateMsg("violation", on)
-			} else {
-				m.statusMsg = "Move to a violation row to mark it (use F to mark the whole request)"
-			}
+			v := m.detailReq.Violations[m.detailCur]
+			on := m.fp.Toggle(m.detailReq, v)
+			m.statusMsg = fpState("violation "+v.RuleID, on)
 		}
 	case "F":
-		if n > 0 {
-			row := m.detailRows[m.detailCur]
-			m.fp.MarkRequest(row.req)
-			m.statusMsg = "Marked all violations on this request"
-		}
+		m.fp.MarkRequest(m.detailReq)
+		m.statusMsg = "Marked whole request as false positive"
 	case "A":
 		if m.detailGroup != nil {
 			m.fp.MarkPath(m.detailGroup)
-			m.statusMsg = "Marked all violations on path " + m.detailGroup.Path
+			m.statusMsg = "Marked all violations on path " + m.detailGroup.Path + " as false positive"
 		}
+	case " ", "m":
+		on := m.review.Toggle(m.detailReq)
+		m.statusMsg = analyzedState("request", on)
 	}
 	return m, nil
 }
+
+// ── Export screen ───────────────────────────────────────────────────────────
 
 func (m Model) updateExport(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
@@ -269,18 +357,4 @@ func (m Model) updateExport(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.exportScroll++
 	}
 	return m, nil
-}
-
-func stateMsg(what string, on bool) string {
-	if on {
-		return "Marked " + what + " as false positive"
-	}
-	return "Unmarked " + what
-}
-
-func max0(v int) int {
-	if v < 0 {
-		return 0
-	}
-	return v
 }

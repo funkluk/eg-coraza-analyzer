@@ -42,6 +42,7 @@ type Violation struct {
 	Severity string
 	Paranoia int
 	Match    Match
+	Detail   string // CRS "data" field, e.g. "Matched Data: ... found within ..."
 }
 
 // Request is one HTTP request correlated from the access log and any Coraza
