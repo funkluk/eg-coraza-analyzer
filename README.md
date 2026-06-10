@@ -18,9 +18,15 @@ lists but their score is shown.
 go build -o eg-coraza-analyzer .
 ./eg-coraza-analyzer ../k8s-demo-cluster/eg-coraza.log     # or any Envoy/Coraza log
 ./eg-coraza-analyzer --start-id 2000 mylog.log             # first generated SecRule id
+
+# Read straight from a pod (piped stdin is auto-detected):
+kubectl logs <envoy-pod> | ./eg-coraza-analyzer
+./eg-coraza-analyzer - < mylog.log                         # "-" forces stdin
 ```
 
-With no argument it reads `eg-coraza.log` in the current directory.
+With no argument and an interactive terminal it reads `eg-coraza.log` in the
+current directory. When stdin is piped (or `-` is given) it reads the log from
+stdin and takes keyboard input from the controlling terminal (`/dev/tty`).
 
 ## Navigation
 
