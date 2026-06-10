@@ -152,7 +152,7 @@ func Generate(ds *model.Dataset, fp *model.FPSet, rem *model.RemediationSet, sta
 			if dirs := directives(rest); len(dirs) > 0 {
 				line := fmt.Sprintf("phase:1,nolog,pass,id:%d,%s", id, strings.Join(dirs, ","))
 				id++
-				fmt.Fprintf(&b, "SecRule REQUEST_URI \"@beginsWith %s\"\n    \"%s\"\n", p, line)
+				fmt.Fprintf(&b, "SecRule REQUEST_URI \"@beginsWith %s\" \"%s\"\n", p, line)
 			}
 
 			// One chained rule per distinct offending content-type.
