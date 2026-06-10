@@ -17,6 +17,8 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	labelStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("110"))
+	filterStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214"))
+	warnStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203"))
 )
 
 func (m Model) View() string {
@@ -43,7 +45,13 @@ func (m Model) View() string {
 func (m Model) frame(title, header string, body []string, footer string) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(title))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
+	if m.filter.Active() {
+		b.WriteString(filterStyle.Render(fmt.Sprintf("Filter: client %s  (%d/%d requests)",
+			m.filter.String(), m.ds.TotalRequests(), len(m.full))))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
 	if header != "" {
 		b.WriteString(headerStyle.Render(header))
 		b.WriteString("\n")
@@ -55,19 +63,35 @@ func (m Model) frame(title, header string, body []string, footer string) string 
 		}
 		b.WriteString("\n")
 	}
-	status := footer
-	if m.statusMsg != "" {
-		status = markStyle.Render(m.statusMsg) + "  ·  " + footer
+	if m.filterEditing {
+		hint := "Filter client IP/CIDR (enter apply · empty+enter clears · esc cancel)"
+		if m.filter.Active() {
+			hint += " [current: " + m.filter.String() + "]"
+		}
+		prompt := fmt.Sprintf("%s: %s▏", hint, m.filterBuf)
+		if m.filterErr != "" {
+			prompt += "   " + warnStyle.Render("⚠ "+m.filterErr)
+		}
+		b.WriteString(prompt)
+	} else {
+		status := footer
+		if m.statusMsg != "" {
+			status = markStyle.Render(m.statusMsg) + "  ·  " + footer
+		}
+		b.WriteString(footerStyle.Render(status))
 	}
-	b.WriteString(footerStyle.Render(status))
 	return b.String()
 }
 
 // contentRows is the number of body rows: total height minus title(2),
-// footer(1), and the column header(1) when present.
+// footer(1), the column header(1) when present, and the filter banner(1) when
+// a filter is active.
 func (m Model) contentRows(hasHeader bool) int {
 	h := m.height - 3
 	if hasHeader {
+		h--
+	}
+	if m.filter.Active() {
 		h--
 	}
 	if h < 1 {
@@ -170,7 +194,7 @@ func (m Model) viewVhost() string {
 		cols := fmt.Sprintf("%-45s %9d %9d %9d", truncate(v.Name, 45), v.Violated(), v.Clean(), v.Total())
 		lines = append(lines, listLine(i == m.vhostCur, false, "", cols))
 	}
-	footer := "↑/↓ move · enter open · g export · q quit   |   " + m.counts()
+	footer := "↑/↓ move · enter open · / filter · g export · q quit   |   " + m.counts()
 	return m.frame(title, header, lines, footer)
 }
 
@@ -208,7 +232,7 @@ func (m Model) viewSection() string {
 			lines = append(lines, listLine(i == m.sectionCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 		}
 	}
-	footer := "↑/↓ · enter open · s path/score · f/F/A mark FP · space analyzed · esc back · g export | " + m.counts()
+	footer := "↑/↓ · enter open · s path/score · f/F/A FP · space analyzed · / filter · esc back · g export | " + m.counts()
 	return m.frame(title, header, lines, footer)
 }
 
@@ -254,7 +278,7 @@ func (m Model) viewRequests() string {
 			r.InboundScore, r.Method, truncate(r.URI, 46), len(r.Violations), respText(r))
 		lines = append(lines, listLine(i == m.reqCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 	}
-	footer := "↑/↓ · enter detail · f/F mark FP · A path FP · space analyzed · esc back · g export | " + m.counts()
+	footer := "↑/↓ · enter detail · f/F FP · A path FP · space analyzed · / filter · esc back · g export | " + m.counts()
 	return m.frame(title, header, lines, footer)
 }
 

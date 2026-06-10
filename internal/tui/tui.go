@@ -40,6 +40,13 @@ type Model struct {
 	height    int
 	statusMsg string
 
+	// client-IP filter (global; rebuilds ds from full when changed)
+	full          []*model.Request
+	filter        model.IPFilter
+	filterEditing bool
+	filterBuf     string
+	filterErr     string
+
 	// vhost screen
 	vhostCur int
 
@@ -69,7 +76,7 @@ type Model struct {
 
 // New builds the initial model.
 func New(ds *model.Dataset, fp *model.FPSet, review *model.ReviewSet, startID int) Model {
-	return Model{ds: ds, fp: fp, review: review, startID: startID, screen: screenVhost}
+	return Model{ds: ds, full: ds.Requests, fp: fp, review: review, startID: startID, screen: screenVhost}
 }
 
 // FinalExport returns the most recently generated export, for printing to
@@ -90,6 +97,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// The filter editor captures all keys while open.
+	if m.filterEditing {
+		return m.updateFilterInput(msg)
+	}
+
 	m.statusMsg = ""
 	switch msg.String() {
 	case "ctrl+c", "Q":
@@ -100,6 +112,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
+	case "/":
+		if m.screen != screenExport {
+			m.filterEditing = true
+			m.filterBuf = "" // start empty: empty+enter clears, typing replaces
+			m.filterErr = ""
+			return m, nil
+		}
 	case "g":
 		m.exportText = export.Generate(m.ds, m.fp, m.startID)
 		m.lastExport = m.exportText
@@ -355,6 +374,49 @@ func (m Model) updateExport(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.exportScroll = max0(m.exportScroll - 1)
 	case "down", "j":
 		m.exportScroll++
+	}
+	return m, nil
+}
+
+// ── Client-IP filter editor ─────────────────────────────────────────────────
+
+func (m Model) updateFilterInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.filterEditing = false
+		m.filterErr = ""
+	case tea.KeyEnter:
+		return m.applyFilter()
+	case tea.KeyBackspace, tea.KeyDelete:
+		if r := []rune(m.filterBuf); len(r) > 0 {
+			m.filterBuf = string(r[:len(r)-1])
+		}
+	case tea.KeyCtrlU:
+		m.filterBuf = ""
+	case tea.KeyRunes, tea.KeySpace:
+		m.filterBuf += string(msg.Runes)
+	}
+	return m, nil
+}
+
+// applyFilter parses the buffer and, on success, rebuilds the dataset from the
+// full request set and resets navigation to the vhost screen.
+func (m Model) applyFilter() (tea.Model, tea.Cmd) {
+	f, err := model.ParseIPFilter(m.filterBuf)
+	if err != nil {
+		m.filterErr = err.Error()
+		return m, nil
+	}
+	m.filter = f
+	m.ds = model.Build(model.FilterRequests(m.full, f))
+	m.filterEditing = false
+	m.filterErr = ""
+	m.screen = screenVhost
+	m.vhostCur, m.sectionCur, m.reqCur, m.detailCur = 0, 0, 0, 0
+	if f.Active() {
+		m.statusMsg = "Filter applied: " + f.String()
+	} else {
+		m.statusMsg = "Filter cleared"
 	}
 	return m, nil
 }

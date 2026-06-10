@@ -33,7 +33,7 @@ Vhosts ─enter→ Section ─enter→ Requests ─enter→ Request detail
 
 | Screen         | Keys                                                                       |
 |----------------|----------------------------------------------------------------------------|
-| All            | `↑/↓` `j/k` move · `enter`/`→` open · `esc`/`←` back · `g` export · `q` quit |
+| All            | `↑/↓` `j/k` move · `enter`/`→` open · `esc`/`←` back · `/` filter · `g` export · `q` quit |
 | Vhosts         | columns: VIOLATED / CLEAN / TOTAL requests                                  |
 | Section        | `s` toggle **by path** ⇄ **by anomaly score**                              |
 | Request list   | one row per request; columns SCORE / METHOD / URI / VIOL / RESP            |
@@ -56,6 +56,13 @@ Both FP and analyzed marks are **in-memory only** — generate the export (`g`)
 before quitting. On exit, the generated exceptions are also printed to stdout so
 they land in your terminal scrollback for copy-paste. (Analyzed marks do not
 affect the export.)
+
+**Client-IP filter** (`/`) — type a single IP (`172.18.0.1`) or a CIDR
+(`172.18.0.0/16`), `enter` to apply, `esc` to cancel. The filter is **global**:
+it rebuilds the dataset so every screen (vhost counts, paths, scores, requests)
+reflects only matching requests. An active filter shows a banner under the title
+(`Filter: client <ip/cidr>  (matched/total requests)`); submit an empty value to
+clear it. X-Forwarded-For lists match if any address matches.
 
 ## Layout
 
