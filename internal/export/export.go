@@ -101,10 +101,16 @@ func directives(viols []model.Violation) []string {
 	return out
 }
 
+// contentTypeBase returns the media type without parameters, e.g.
+// "text/plain;charset=UTF-8" -> "text/plain".
+func contentTypeBase(value string) string {
+	return strings.TrimSpace(strings.SplitN(value, ";", 2)[0])
+}
+
 // Generate renders the seclang exceptions for all marked false positives.
 // SecRule ids auto-increment from startID. Returns a friendly message if
 // nothing is marked.
-func Generate(ds *model.Dataset, fp *model.FPSet, startID int) string {
+func Generate(ds *model.Dataset, fp *model.FPSet, rem *model.RemediationSet, startID int) string {
 	var b strings.Builder
 	id := startID
 	any := false
@@ -131,12 +137,43 @@ func Generate(ds *model.Dataset, fp *model.FPSet, startID int) string {
 
 		fmt.Fprintf(&b, "# vhost: %s\n", vh.Name)
 		for _, p := range paths {
-			line := fmt.Sprintf("phase:1,nolog,pass,id:%d", id)
-			id++
-			if dirs := directives(byPath[p]); len(dirs) > 0 {
-				line += "," + strings.Join(dirs, ",")
+			// Separate 920420 (handled via a chained content-type rule) from
+			// the ordinary target-removal rules.
+			var rest []model.Violation
+			cts := map[string]bool{}
+			for _, v := range byPath[p] {
+				if v.RuleID == model.ContentTypeRule {
+					cts[contentTypeBase(v.Match.Value)] = true
+					continue
+				}
+				rest = append(rest, v)
 			}
-			fmt.Fprintf(&b, "SecRule REQUEST_URI \"@beginsWith %s\"\n    \"%s\"\n", p, line)
+
+			if dirs := directives(rest); len(dirs) > 0 {
+				line := fmt.Sprintf("phase:1,nolog,pass,id:%d,%s", id, strings.Join(dirs, ","))
+				id++
+				fmt.Fprintf(&b, "SecRule REQUEST_URI \"@beginsWith %s\"\n    \"%s\"\n", p, line)
+			}
+
+			// One chained rule per distinct offending content-type.
+			if len(cts) > 0 {
+				ctl := rem.Get(vh.Name, p).Ctl()
+				if ctl == "" {
+					ctl = model.RemJSON.Ctl() // defensive default; picker normally sets it
+				}
+				var ctList []string
+				for ct := range cts {
+					ctList = append(ctList, ct)
+				}
+				sort.Strings(ctList)
+				for _, ct := range ctList {
+					fmt.Fprintf(&b,
+						"SecRule REQUEST_HEADERS:Content-Type \"@beginsWith %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n"+
+							"    SecRule REQUEST_URI \"@beginsWith %s\" \"t:none,ctl:ruleRemoveById=%s,%s\"\n",
+						ct, id, p, model.ContentTypeRule, ctl)
+					id++
+				}
+			}
 		}
 		b.WriteString("\n")
 	}

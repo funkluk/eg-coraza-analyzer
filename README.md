@@ -74,7 +74,8 @@ clear it. X-Forwarded-For lists match if any address matches.
 
 - `internal/parse` — log → correlated `[]Request`
 - `internal/model` — domain types, vhost/path aggregation, FP mark set (`fpset.go`),
-  analyzed/review set (`review.go`)
+  analyzed/review set (`review.go`), client-IP filter (`ipfilter.go`), 920420
+  body-handling remediation (`remediation.go`)
 - `internal/export` — false-positive marks → seclang exceptions
 - `internal/tui` — Bubble Tea screens & key handling
 
@@ -89,3 +90,16 @@ Some rules need a different exception than disabling a target:
   offending HTTP method(s) are appended to the CRS defaults in a single
   `setvar:'tx.allowed_methods=GET HEAD POST OPTIONS <extra…>'` directive
   (offending methods read from the violation's `match.value`).
+
+- **920420** (content-type not allowed) — disabling the target is wrong; the rule
+  is disabled and the body is handled explicitly. Marking a 920420 false positive
+  opens a **body-handling picker** (`j` JSON · `x` XML · `u` URLENCODED ·
+  `m` MULTIPART · `o` body-access-off), stored per path; press `b` to change it.
+  The export emits a **chained** rule per offending content-type:
+
+  ```
+  SecRule REQUEST_HEADERS:Content-Type "@beginsWith text/plain" "id:N,phase:1,pass,t:none,nolog,chain"
+      SecRule REQUEST_URI "@beginsWith /path" "t:none,ctl:ruleRemoveById=920420,ctl:requestBodyProcessor=JSON"
+  ```
+
+  (the last `ctl` is `ctl:requestBodyProcessor=<PROC>` or `ctl:requestBodyAccess=off`).

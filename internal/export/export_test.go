@@ -31,7 +31,7 @@ func TestGenerateDedupAndBroadTarget(t *testing.T) {
 		),
 	}
 	ds := model.Build(reqs)
-	out := Generate(ds, fp, 1000)
+	out := Generate(ds, fp, model.NewRemediationSet(), 1000)
 
 	if !strings.Contains(out, "# vhost: h1") {
 		t.Errorf("missing vhost header:\n%s", out)
@@ -60,7 +60,7 @@ func TestGenerateKeepsDistinctParams(t *testing.T) {
 			v("931130", "ARGS_POST", "redirect"),
 		),
 	}
-	out := Generate(model.Build(reqs), fp, 1000)
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 1000)
 	if n := strings.Count(out, "931130;ARGS_POST:url"); n != 1 {
 		t.Errorf("ARGS_POST:url appears %d times, want 1:\n%s", n, out)
 	}
@@ -71,7 +71,7 @@ func TestGenerateKeepsDistinctParams(t *testing.T) {
 
 func TestGenerateNoMarks(t *testing.T) {
 	ds := model.Build(nil)
-	out := Generate(ds, model.NewFPSet(), 1000)
+	out := Generate(ds, model.NewFPSet(), model.NewRemediationSet(), 1000)
 	if !strings.Contains(out, "No false positives marked") {
 		t.Errorf("expected empty-marks message, got:\n%s", out)
 	}
@@ -89,13 +89,72 @@ func TestGenerateMethodEnforcement(t *testing.T) {
 		markedReq(fp, "h1", "/rest/x", vMethod("PUT")),
 		markedReq(fp, "h1", "/rest/x", vMethod("DELETE")),
 	}
-	out := Generate(model.Build(reqs), fp, 1000)
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 1000)
 
 	if !strings.Contains(out, "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS DELETE PUT'") {
 		t.Errorf("expected setvar with defaults + DELETE PUT, got:\n%s", out)
 	}
 	if strings.Contains(out, "ruleRemoveTargetById=911100") {
 		t.Errorf("911100 should NOT use ruleRemoveTargetById:\n%s", out)
+	}
+}
+
+// vCT builds a 920420 content-type violation with the given Content-Type value.
+func vCT(value string) model.Violation {
+	return model.Violation{RuleID: "920420", Match: model.Match{Name: "REQUEST_HEADERS", Key: "content-type", Value: value}}
+}
+
+func TestGenerateContentTypeChained(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/api/x", vCT("text/plain;charset=UTF-8")),
+	}
+	rem := model.NewRemediationSet()
+	rem.Set("h1", "/api/x", model.RemJSON)
+
+	out := Generate(model.Build(reqs), fp, rem, 1000)
+	if !strings.Contains(out, `SecRule REQUEST_HEADERS:Content-Type "@beginsWith text/plain" "id:1000,phase:1,pass,t:none,nolog,chain"`) {
+		t.Errorf("missing chained content-type rule:\n%s", out)
+	}
+	if !strings.Contains(out, `SecRule REQUEST_URI "@beginsWith /api/x" "t:none,ctl:ruleRemoveById=920420,ctl:requestBodyProcessor=JSON"`) {
+		t.Errorf("missing chained child with ruleRemoveById + processor:\n%s", out)
+	}
+	if strings.Contains(out, "ruleRemoveTargetById=920420") {
+		t.Errorf("920420 must not use ruleRemoveTargetById:\n%s", out)
+	}
+}
+
+func TestGenerateContentTypeBodyAccessOff(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{markedReq(fp, "h1", "/api/x", vCT("text/plain"))}
+	rem := model.NewRemediationSet()
+	rem.Set("h1", "/api/x", model.RemBodyAccessOff)
+
+	out := Generate(model.Build(reqs), fp, rem, 1000)
+	if !strings.Contains(out, "ctl:ruleRemoveById=920420,ctl:requestBodyAccess=off") {
+		t.Errorf("expected requestBodyAccess=off:\n%s", out)
+	}
+}
+
+func TestGenerateContentTypePlusOtherRule(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/api/x",
+			vCT("text/plain;charset=UTF-8"),
+			v("942100", "ARGS_POST", "q"),
+		),
+	}
+	rem := model.NewRemediationSet()
+	rem.Set("h1", "/api/x", model.RemXML)
+
+	out := Generate(model.Build(reqs), fp, rem, 1000)
+	// Ordinary rule still uses the main @beginsWith REQUEST_URI rule.
+	if !strings.Contains(out, "ctl:ruleRemoveTargetById=942100;ARGS_POST:q") {
+		t.Errorf("missing main rule for 942100:\n%s", out)
+	}
+	// 920420 uses its own chained rule with XML.
+	if !strings.Contains(out, `@beginsWith text/plain`) || !strings.Contains(out, "ctl:requestBodyProcessor=XML") {
+		t.Errorf("missing chained XML rule:\n%s", out)
 	}
 }
 
@@ -107,7 +166,7 @@ func TestGenerateMethodPlusOtherRule(t *testing.T) {
 			v("942100", "ARGS_POST", "q"),
 		),
 	}
-	out := Generate(model.Build(reqs), fp, 1000)
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 1000)
 
 	if !strings.Contains(out, "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT'") {
 		t.Errorf("missing method setvar:\n%s", out)

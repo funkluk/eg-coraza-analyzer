@@ -32,6 +32,7 @@ type Model struct {
 	ds      *model.Dataset
 	fp      *model.FPSet
 	review  *model.ReviewSet
+	rem     *model.RemediationSet
 	startID int
 
 	screen    screen
@@ -39,6 +40,12 @@ type Model struct {
 	width     int
 	height    int
 	statusMsg string
+
+	// 920420 body-handling picker
+	picking   bool
+	pickVhost string
+	pickPath  string
+	pend      pendingMark
 
 	// client-IP filter (global; rebuilds ds from full when changed)
 	full          []*model.Request
@@ -74,9 +81,28 @@ type Model struct {
 	lastExport   string // echoed to stdout on quit
 }
 
+// pendingKind identifies a false-positive mark deferred behind the 920420
+// body-handling picker.
+type pendingKind int
+
+const (
+	pendNone pendingKind = iota
+	pendViolation
+	pendRequest
+	pendPath
+)
+
+// pendingMark records a mark to apply once the remediation picker resolves.
+type pendingMark struct {
+	kind  pendingKind
+	req   *model.Request
+	viol  model.Violation
+	group *model.PathGroup
+}
+
 // New builds the initial model.
-func New(ds *model.Dataset, fp *model.FPSet, review *model.ReviewSet, startID int) Model {
-	return Model{ds: ds, full: ds.Requests, fp: fp, review: review, startID: startID, screen: screenVhost}
+func New(ds *model.Dataset, fp *model.FPSet, review *model.ReviewSet, rem *model.RemediationSet, startID int) Model {
+	return Model{ds: ds, full: ds.Requests, fp: fp, review: review, rem: rem, startID: startID, screen: screenVhost}
 }
 
 // FinalExport returns the most recently generated export, for printing to
@@ -97,9 +123,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// The filter editor captures all keys while open.
+	// The filter editor and the body-handling picker capture all keys while open.
 	if m.filterEditing {
 		return m.updateFilterInput(msg)
+	}
+	if m.picking {
+		return m.updatePicker(msg)
 	}
 
 	m.statusMsg = ""
@@ -120,7 +149,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "g":
-		m.exportText = export.Generate(m.ds, m.fp, m.startID)
+		m.exportText = export.Generate(m.ds, m.fp, m.rem, m.startID)
 		m.lastExport = m.exportText
 		m.exportScroll = 0
 		if m.screen != screenExport {
@@ -128,6 +157,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.screen = screenExport
 		return m, nil
+	case "b":
+		if vhost, path, ok := m.pathContext(); ok {
+			m.picking = true
+			m.pickVhost, m.pickPath = vhost, path
+			m.pend = pendingMark{}
+			return m, nil
+		}
 	}
 
 	switch m.screen {
@@ -252,17 +288,14 @@ func (m Model) updateSection(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.mode == byPath {
 			g := m.pathGroups[m.sectionCur]
-			m.fp.MarkPath(g)
-			m.statusMsg = "Marked all violations on path " + g.Path + " as false positive"
+			m = m.startMark(pendingMark{kind: pendPath, group: g}, m.vhost.Name, g.Path)
 		} else {
 			r := m.scoreReqs[m.sectionCur]
 			if msg.String() == "A" {
 				g := m.vhost.GroupForPath(r.URI)
-				m.fp.MarkPath(g)
-				m.statusMsg = "Marked all violations on path " + g.Path + " as false positive"
+				m = m.startMark(pendingMark{kind: pendPath, group: g}, m.vhost.Name, r.URI)
 			} else {
-				m.fp.MarkRequest(r)
-				m.statusMsg = "Marked request as false positive"
+				m = m.startMark(pendingMark{kind: pendRequest, req: r}, m.vhost.Name, r.URI)
 			}
 		}
 	case " ", "m":
@@ -303,13 +336,12 @@ func (m Model) updateRequests(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "f", "F":
 		if n > 0 {
-			m.fp.MarkRequest(m.reqList[m.reqCur])
-			m.statusMsg = "Marked request as false positive"
+			r := m.reqList[m.reqCur]
+			m = m.startMark(pendingMark{kind: pendRequest, req: r}, m.vhost.Name, r.URI)
 		}
 	case "A":
 		if m.reqGroup != nil {
-			m.fp.MarkPath(m.reqGroup)
-			m.statusMsg = "Marked all violations on path " + m.reqGroup.Path + " as false positive"
+			m = m.startMark(pendingMark{kind: pendPath, group: m.reqGroup}, m.vhost.Name, m.reqGroup.Path)
 		}
 	case " ", "m":
 		if n > 0 {
@@ -346,16 +378,13 @@ func (m Model) updateRequestDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		if n > 0 {
 			v := m.detailReq.Violations[m.detailCur]
-			on := m.fp.Toggle(m.detailReq, v)
-			m.statusMsg = fpState("violation "+v.RuleID, on)
+			m = m.startMark(pendingMark{kind: pendViolation, req: m.detailReq, viol: v}, m.vhost.Name, m.detailReq.URI)
 		}
 	case "F":
-		m.fp.MarkRequest(m.detailReq)
-		m.statusMsg = "Marked whole request as false positive"
+		m = m.startMark(pendingMark{kind: pendRequest, req: m.detailReq}, m.vhost.Name, m.detailReq.URI)
 	case "A":
 		if m.detailGroup != nil {
-			m.fp.MarkPath(m.detailGroup)
-			m.statusMsg = "Marked all violations on path " + m.detailGroup.Path + " as false positive"
+			m = m.startMark(pendingMark{kind: pendPath, group: m.detailGroup}, m.vhost.Name, m.detailReq.URI)
 		}
 	case " ", "m":
 		on := m.review.Toggle(m.detailReq)
@@ -374,6 +403,129 @@ func (m Model) updateExport(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.exportScroll = max0(m.exportScroll - 1)
 	case "down", "j":
 		m.exportScroll++
+	}
+	return m, nil
+}
+
+// ── False-positive marking & 920420 body-handling picker ────────────────────
+
+func reqHasRule(r *model.Request, rule string) bool {
+	for _, v := range r.Violations {
+		if v.RuleID == rule {
+			return true
+		}
+	}
+	return false
+}
+
+func groupHasRule(g *model.PathGroup, rule string) bool {
+	if g == nil {
+		return false
+	}
+	for _, r := range g.Requests {
+		if reqHasRule(r, rule) {
+			return true
+		}
+	}
+	return false
+}
+
+// remNeeded reports whether the pending mark touches rule 920420, which needs a
+// body-handling remediation before it can be exported.
+func remNeeded(p pendingMark) bool {
+	switch p.kind {
+	case pendViolation:
+		return p.viol.RuleID == model.ContentTypeRule
+	case pendRequest:
+		return reqHasRule(p.req, model.ContentTypeRule)
+	case pendPath:
+		return groupHasRule(p.group, model.ContentTypeRule)
+	}
+	return false
+}
+
+// startMark applies a false-positive mark, first opening the body-handling
+// picker if the mark involves 920420 and the path has no remediation yet.
+func (m Model) startMark(p pendingMark, vhost, path string) Model {
+	if remNeeded(p) && m.rem.Get(vhost, path) == model.RemNone {
+		m.picking = true
+		m.pickVhost, m.pickPath = vhost, path
+		m.pend = p
+		return m
+	}
+	return m.applyMark(p)
+}
+
+func (m Model) applyMark(p pendingMark) Model {
+	switch p.kind {
+	case pendViolation:
+		on := m.fp.Toggle(p.req, p.viol)
+		m.statusMsg = fpState("violation "+p.viol.RuleID, on)
+	case pendRequest:
+		m.fp.MarkRequest(p.req)
+		m.statusMsg = "Marked request as false positive"
+	case pendPath:
+		m.fp.MarkPath(p.group)
+		m.statusMsg = "Marked all violations on path " + p.group.Path + " as false positive"
+	}
+	return m
+}
+
+// pathContext returns the (vhost, path) the current screen is focused on, for
+// opening the body-handling picker with the `b` key.
+func (m Model) pathContext() (vhost, path string, ok bool) {
+	switch m.screen {
+	case screenSection:
+		if m.mode == byPath {
+			if len(m.pathGroups) > 0 {
+				return m.vhost.Name, m.pathGroups[m.sectionCur].Path, true
+			}
+		} else if len(m.scoreReqs) > 0 {
+			return m.vhost.Name, m.scoreReqs[m.sectionCur].URI, true
+		}
+	case screenRequests:
+		if m.reqGroup != nil {
+			return m.vhost.Name, m.reqGroup.Path, true
+		}
+	case screenRequestDetail:
+		if m.detailReq != nil {
+			return m.vhost.Name, m.detailReq.URI, true
+		}
+	}
+	return "", "", false
+}
+
+func (m Model) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var r model.Remediation
+	switch msg.String() {
+	case "esc":
+		m.picking = false
+		m.pend = pendingMark{}
+		m.statusMsg = "Body handling: cancelled"
+		return m, nil
+	case "j", "J":
+		r = model.RemJSON
+	case "x", "X":
+		r = model.RemXML
+	case "u", "U":
+		r = model.RemURLENCODED
+	case "m", "M":
+		r = model.RemMULTIPART
+	case "o", "O":
+		r = model.RemBodyAccessOff
+	default:
+		return m, nil // ignore other keys while picking
+	}
+
+	m.rem.Set(m.pickVhost, m.pickPath, r)
+	m.picking = false
+	pend := m.pend
+	m.pend = pendingMark{}
+	if pend.kind != pendNone {
+		m = m.applyMark(pend)
+		m.statusMsg = "Body handling " + r.Label() + " · " + m.statusMsg
+	} else {
+		m.statusMsg = "Body handling for " + m.pickPath + ": " + r.Label()
 	}
 	return m, nil
 }

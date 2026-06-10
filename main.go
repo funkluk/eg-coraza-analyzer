@@ -96,7 +96,8 @@ func main() {
 
 	fp := model.NewFPSet()
 	review := model.NewReviewSet()
-	prog := tea.NewProgram(tui.New(ds, fp, review, *startID), opts...)
+	rem := model.NewRemediationSet()
+	prog := tea.NewProgram(tui.New(ds, fp, review, rem, *startID), opts...)
 	final, err := prog.Run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)

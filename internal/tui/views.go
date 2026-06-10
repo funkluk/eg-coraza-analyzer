@@ -63,7 +63,10 @@ func (m Model) frame(title, header string, body []string, footer string) string 
 		}
 		b.WriteString("\n")
 	}
-	if m.filterEditing {
+	if m.picking {
+		b.WriteString(filterStyle.Render(fmt.Sprintf("Body handling for %s (920420):", truncate(m.pickPath, 40))) +
+			"  j JSON · x XML · u URLENCODED · m MULTIPART · o body-access-off · esc cancel")
+	} else if m.filterEditing {
 		hint := "Filter client IP/CIDR (enter apply · empty+enter clears · esc cancel)"
 		if m.filter.Active() {
 			hint += " [current: " + m.filter.String() + "]"
@@ -301,6 +304,15 @@ func (m Model) viewRequestDetail() string {
 		label("Analyzed", analyzed),
 		label("Violations", fmt.Sprintf("%d", len(r.Violations))),
 	}
+	// Show the 920420 body-handling choice when this request triggered it.
+	if reqHasRule(r, model.ContentTypeRule) {
+		rem := m.rem.Get(m.vhost.Name, r.URI)
+		val := dimStyle.Render("unset (press b)")
+		if rem != model.RemNone {
+			val = markStyle.Render(rem.Label())
+		}
+		info = append(info, label("Body handling", val))
+	}
 
 	body := append([]string{}, info...)
 	body = append(body, "")
@@ -334,7 +346,7 @@ func (m Model) viewRequestDetail() string {
 		}
 		body = append(body, main, dimStyle.Render("      "+truncate(detail, max0(m.width-8))))
 	}
-	footer := "↑/↓ violation · f viol FP · F req FP · A path FP · space analyzed · esc back · g export | " + m.counts()
+	footer := "↑/↓ · f viol FP · F req FP · A path FP · b body-handling · space analyzed · esc back · g export | " + m.counts()
 	return m.frame(title, "", body, footer)
 }
 

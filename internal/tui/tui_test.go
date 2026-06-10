@@ -53,7 +53,7 @@ func send(t *testing.T, m Model, s string) Model {
 
 func newModel(t *testing.T) (Model, *model.FPSet, *model.ReviewSet) {
 	ds, fp, rv := sampleDataset()
-	m := New(ds, fp, rv, 1000)
+	m := New(ds, fp, rv, model.NewRemediationSet(), 1000)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	return next.(Model), fp, rv
 }
@@ -211,6 +211,55 @@ func TestClientIPFilter(t *testing.T) {
 	m = send(t, m, "enter")
 	if m.filter.Active() {
 		t.Error("empty + enter should clear the active filter")
+	}
+}
+
+func TestContentTypePickerAtMarkTime(t *testing.T) {
+	r := &model.Request{
+		ID: "c1", Vhost: "h1", Method: "POST", URI: "/api/ct", ClientIP: "10.0.0.1", InboundScore: 5,
+		Violations: []model.Violation{
+			{RuleID: "920420", Category: "protocol", Message: "content-type",
+				Match: model.Match{Name: "REQUEST_HEADERS", Key: "content-type", Value: "text/plain;charset=UTF-8"}},
+		},
+	}
+	ds := model.Build([]*model.Request{r})
+	fp, rv, rem := model.NewFPSet(), model.NewReviewSet(), model.NewRemediationSet()
+	m := New(ds, fp, rv, rem, 1000)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = next.(Model)
+
+	m = send(t, m, "enter") // section (by path)
+	m = send(t, m, "enter") // request list
+	m = send(t, m, "enter") // request detail
+	if m.screen != screenRequestDetail {
+		t.Fatalf("screen = %v, want request detail", m.screen)
+	}
+
+	// f on the 920420 violation must open the picker and defer the mark.
+	m = send(t, m, "f")
+	if !m.picking {
+		t.Fatal("f on a 920420 violation should open the body-handling picker")
+	}
+	if fp.Count() != 0 {
+		t.Fatalf("mark should be deferred until picker resolves, fp=%d", fp.Count())
+	}
+
+	// Selecting JSON sets the path remediation and applies the mark.
+	m = send(t, m, "j")
+	if m.picking {
+		t.Fatal("picker should close after a selection")
+	}
+	if rem.Get("h1", "/api/ct") != model.RemJSON {
+		t.Errorf("remediation not stored, got %v", rem.Get("h1", "/api/ct"))
+	}
+	if fp.Count() != 1 {
+		t.Errorf("fp should be marked after picker, got %d", fp.Count())
+	}
+
+	// Remediation already set: re-marking does not reopen the picker.
+	m = send(t, m, "f")
+	if m.picking {
+		t.Error("picker should not reopen when remediation is already set")
 	}
 }
 
