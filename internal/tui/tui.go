@@ -133,13 +133,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	m.statusMsg = ""
 	switch msg.String() {
-	case "ctrl+c", "Q":
-		return m, tea.Quit
-	case "q":
-		if m.screen == screenExport {
-			m.screen = m.prev
-			return m, nil
-		}
+	case "ctrl+c", "q", "Q":
 		return m, tea.Quit
 	case "/":
 		if m.screen != screenExport {

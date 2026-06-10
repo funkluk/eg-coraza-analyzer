@@ -119,9 +119,9 @@ func TestNavigatePathDrilldown(t *testing.T) {
 		t.Errorf("export missing expected content:\n%s", exp)
 	}
 
-	m = send(t, m, "q") // export -> back to detail
+	m = send(t, m, "esc") // export -> back to detail
 	if m.screen != screenRequestDetail {
-		t.Fatalf("q from export: screen=%v, want request detail", m.screen)
+		t.Fatalf("esc from export: screen=%v, want request detail", m.screen)
 	}
 	m = send(t, m, "esc") // detail -> requests
 	if m.screen != screenRequests {
@@ -260,6 +260,21 @@ func TestContentTypePickerAtMarkTime(t *testing.T) {
 	m = send(t, m, "f")
 	if m.picking {
 		t.Error("picker should not reopen when remediation is already set")
+	}
+}
+
+func TestQuitFromExport(t *testing.T) {
+	m, _, _ := newModel(t)
+	m = send(t, m, "g") // export screen
+	if m.screen != screenExport {
+		t.Fatalf("screen = %v, want export", m.screen)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if cmd == nil {
+		t.Fatal("q on export should return a quit command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("q on export should quit, got %T", cmd())
 	}
 }
 
