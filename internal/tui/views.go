@@ -217,21 +217,21 @@ func (m Model) viewSection() string {
 	start, end := window(n, m.sectionCur, m.contentRows(true))
 
 	if m.mode == byPath {
-		header = "     " + fmt.Sprintf("%-50s %10s %6s %6s  %s", "PATH", "VIOLATIONS", "SCORE", "REQS", "ANALYZED")
+		header = "     " + fmt.Sprintf("%-50s %10s %5s %5s %6s  %s", "PATH", "VIOLATIONS", "IN", "OUT", "REQS", "ANALYZED")
 		for i := start; i < end; i++ {
 			g := m.pathGroups[i]
 			done, total := m.review.PathProgress(g)
 			pre := m.pathMarks(g, done, total)
-			cols := fmt.Sprintf("%-50s %10d %6d %6d  %d/%d",
-				truncate(g.Path, 50), g.Hits(), g.TopScore(), len(g.Requests), done, total)
+			cols := fmt.Sprintf("%-50s %10d %5d %5d %6d  %d/%d",
+				truncate(g.Path, 50), g.Hits(), g.TopScore(), g.TopOutboundScore(), len(g.Requests), done, total)
 			lines = append(lines, listLine(i == m.sectionCur, done == total && total > 0, pre, cols))
 		}
 	} else {
-		header = "     " + fmt.Sprintf("%6s %-7s %-46s %4s  %s", "SCORE", "METHOD", "URI", "VIOL", "RESP")
+		header = "     " + fmt.Sprintf("%4s %4s %-7s %-44s %4s  %s", "IN", "OUT", "METHOD", "URI", "VIOL", "RESP")
 		for i := start; i < end; i++ {
 			r := m.scoreReqs[i]
-			cols := fmt.Sprintf("%6d %-7s %-46s %4d  %s",
-				r.InboundScore, r.Method, truncate(r.URI, 46), len(r.Violations), respText(r))
+			cols := fmt.Sprintf("%4d %4d %-7s %-44s %4d  %s",
+				r.InboundScore, r.OutboundScore, r.Method, truncate(r.URI, 44), len(r.Violations), respText(r))
 			lines = append(lines, listLine(i == m.sectionCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 		}
 	}
@@ -271,14 +271,14 @@ func (m Model) pathMarks(g *model.PathGroup, done, total int) string {
 func (m Model) viewRequests() string {
 	title := fmt.Sprintf("%s — %s   (%d request(s))",
 		truncate(m.vhost.Name, 30), truncate(m.reqGroup.Path, 45), len(m.reqList))
-	header := "     " + fmt.Sprintf("%6s %-7s %-46s %4s  %s", "SCORE", "METHOD", "URI", "VIOL", "RESP")
+	header := "     " + fmt.Sprintf("%4s %4s %-7s %-44s %4s  %s", "IN", "OUT", "METHOD", "URI", "VIOL", "RESP")
 
 	var lines []string
 	start, end := window(len(m.reqList), m.reqCur, m.contentRows(true))
 	for i := start; i < end; i++ {
 		r := m.reqList[i]
-		cols := fmt.Sprintf("%6d %-7s %-46s %4d  %s",
-			r.InboundScore, r.Method, truncate(r.URI, 46), len(r.Violations), respText(r))
+		cols := fmt.Sprintf("%4d %4d %-7s %-44s %4d  %s",
+			r.InboundScore, r.OutboundScore, r.Method, truncate(r.URI, 44), len(r.Violations), respText(r))
 		lines = append(lines, listLine(i == m.reqCur, m.review.IsAnalyzed(r), m.reqMarks(r), cols))
 	}
 	footer := "↑/↓ · enter detail · f/F FP · A path FP · space analyzed · / filter · esc back · g export | " + m.counts()

@@ -12,11 +12,38 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"eg-coraza-analyzer/internal/model"
 )
+
+// Rule 980170 (RESPONSE-980-CORRELATION, tag "reporting") logs the anomaly
+// scores for every request — even unblocked ones — in its message, e.g.
+//
+//	"...(Inbound Scores: blocking=5, detection=5, ...) - (Outbound Scores: blocking=0, detection=0, ...)..."
+//
+// We read the detection score, which can exceed the blocking score depending on
+// the Coraza scoring configuration.
+var (
+	reInboundScore  = regexp.MustCompile(`Inbound Scores:.*?detection=(\d+)`)
+	reOutboundScore = regexp.MustCompile(`Outbound Scores:.*?detection=(\d+)`)
+)
+
+// parseCorrelationScores extracts the inbound/outbound detection scores from a
+// rule 980170 message. ok is false when neither score is present.
+func parseCorrelationScores(msg string) (in, out int, ok bool) {
+	if m := reInboundScore.FindStringSubmatch(msg); m != nil {
+		in, _ = strconv.Atoi(m[1])
+		ok = true
+	}
+	if m := reOutboundScore.FindStringSubmatch(msg); m != nil {
+		out, _ = strconv.Atoi(m[1])
+		ok = true
+	}
+	return in, out, ok
+}
 
 // rawLine captures the union of fields we read from either line shape. Missing
 // fields stay zero; unknown fields are ignored by encoding/json.
@@ -91,6 +118,7 @@ func Parse(r io.Reader) ([]*model.Request, error) {
 
 	byID := map[string]*model.Request{}
 	var order []string
+	reported := map[string]bool{} // request ids whose score came from rule 980170
 
 	get := func(id string) *model.Request {
 		req, ok := byID[id]
@@ -137,10 +165,22 @@ func Parse(r io.Reader) ([]*model.Request, error) {
 			}
 			score, _ := strconv.Atoi(vr.Match.Value)
 			switch {
+			case vr.ID == "980170":
+				// Reporting rule: logged for every request; authoritative source
+				// for inbound/outbound scores. Not shown as a violation.
+				if in, out, ok := parseCorrelationScores(vr.Message); ok {
+					req.InboundScore = in
+					req.OutboundScore = out
+					reported[rl.RequestID] = true
+				}
 			case strings.HasPrefix(vr.ID, "949"):
-				req.InboundScore = score
+				if !reported[rl.RequestID] { // 980170 (detection) takes precedence
+					req.InboundScore = score
+				}
 			case strings.HasPrefix(vr.ID, "959"):
-				req.OutboundScore = score
+				if !reported[rl.RequestID] {
+					req.OutboundScore = score
+				}
 			case model.IsSkipRule(vr.ID):
 				// 980 (correlation) and any other aggregation rule: skip.
 			default:

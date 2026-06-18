@@ -57,3 +57,46 @@ func TestParseCorrelatesAndSkipsAggregation(t *testing.T) {
 		t.Errorf("match = %+v, want ARGS_POST:message", v.Match)
 	}
 }
+
+// Two rule-980170 reporting lines (verbatim from the task) plus an access-log
+// line per request. Request 1 has inbound detection 5 / outbound 0; request 2
+// has inbound 0 / outbound detection 4.
+const reportingSample = `[2026-06-18 11:38:47.558][42][error][golang] [contrib/golang/common/log/cgo.cc:24] {"msg":"WAF rule triggered: Anomaly Scores","tx":"req1","hostname":"10.244.0.8","uri":"/a","client":"172.18.0.1","request_id":"req1","crs":{"version":"OWASP_CRS/4.25.0","violated_rule":{"id":"980170","message":"Anomaly Scores: (Inbound Scores: blocking=5, detection=5, per_pl=5-0-0-0, threshold=5) - (Outbound Scores: blocking=0, detection=0, per_pl=0-0-0-0, threshold=4) - (SQLI=0, XSS=0, RFI=0, LFI=0, RCE=0, PHPI=0, HTTP=0, SESS=0, COMBINED_SCORE=5)","data":"","severity":"unknown","category":"RESPONSE-980-CORRELATION","tags":["reporting","OWASP_CRS"],"match":{"name":"UNKNOWN","key":"","op":"","value":""}}}}
+{"requested_server_name":"h1","method":"POST","response_code":403,"x-envoy-origin-path":"/a","x-forwarded-for":"172.18.0.1","x-request-id":"req1"}
+[2026-06-18 11:39:02.474][42][error][golang] [contrib/golang/common/log/cgo.cc:24] {"msg":"WAF rule triggered: Anomaly Scores","tx":"req2","hostname":"10.244.0.8","uri":"/b","client":"172.18.0.1","request_id":"req2","crs":{"version":"OWASP_CRS/4.25.0","violated_rule":{"id":"980170","message":"Anomaly Scores: (Inbound Scores: blocking=0, detection=0, per_pl=0-0-0-0, threshold=5) - (Outbound Scores: blocking=4, detection=4, per_pl=0-4-0-0, threshold=4) - (SQLI=0, XSS=0, RFI=0, LFI=0, RCE=0, PHPI=0, HTTP=0, SESS=0, COMBINED_SCORE=4)","data":"","severity":"unknown","category":"RESPONSE-980-CORRELATION","tags":["reporting","OWASP_CRS"],"match":{"name":"UNKNOWN","key":"","op":"","value":""}}}}
+{"requested_server_name":"h1","method":"GET","response_code":200,"x-envoy-origin-path":"/b","x-forwarded-for":"172.18.0.1","x-request-id":"req2"}`
+
+func TestParseReportingScores(t *testing.T) {
+	reqs, err := Parse(strings.NewReader(reportingSample))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	byID := map[string]int{}
+	for i, r := range reqs {
+		byID[r.ID] = i
+		// 980170 is a reporting rule and must not appear as a violation.
+		if len(r.Violations) != 0 {
+			t.Errorf("%s: got %d violations, want 0", r.ID, len(r.Violations))
+		}
+	}
+	r1 := reqs[byID["req1"]]
+	if r1.InboundScore != 5 || r1.OutboundScore != 0 {
+		t.Errorf("req1 scores = in %d / out %d, want 5 / 0", r1.InboundScore, r1.OutboundScore)
+	}
+	r2 := reqs[byID["req2"]]
+	if r2.InboundScore != 0 || r2.OutboundScore != 4 {
+		t.Errorf("req2 scores = in %d / out %d, want 0 / 4", r2.InboundScore, r2.OutboundScore)
+	}
+}
+
+// parseCorrelationScores extracts the inbound/outbound detection values.
+func TestParseCorrelationScores(t *testing.T) {
+	msg := "Anomaly Scores: (Inbound Scores: blocking=5, detection=8, per_pl=8-0-0-0, threshold=5) - (Outbound Scores: blocking=4, detection=6, per_pl=0-6-0-0, threshold=4)"
+	in, out, ok := parseCorrelationScores(msg)
+	if !ok || in != 8 || out != 6 {
+		t.Errorf("got in=%d out=%d ok=%v, want 8/6/true (detection, not blocking)", in, out, ok)
+	}
+	if _, _, ok := parseCorrelationScores("no scores here"); ok {
+		t.Error("expected ok=false for a message without scores")
+	}
+}

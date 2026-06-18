@@ -68,15 +68,14 @@ func TestNavigatePathDrilldown(t *testing.T) {
 		t.Errorf("vhost view missing column headers")
 	}
 
-	m = send(t, m, "enter") // -> section (by path)
-	if m.screen != screenSection || m.mode != byPath {
+	m = send(t, m, "enter") // -> section (by score by default)
+	if m.screen != screenSection || m.mode != byScore {
 		t.Fatalf("after enter: screen=%v mode=%v", m.screen, m.mode)
 	}
-	m = send(t, m, "s")
-	if m.mode != byScore {
-		t.Fatalf("s did not toggle to byScore")
+	m = send(t, m, "s") // toggle to by path
+	if m.mode != byPath {
+		t.Fatalf("s did not toggle to byPath")
 	}
-	m = send(t, m, "s") // back to byPath
 
 	m = send(t, m, "enter") // -> request list for /api/x
 	if m.screen != screenRequests {
@@ -136,8 +135,7 @@ func TestNavigatePathDrilldown(t *testing.T) {
 
 func TestByScoreEntersDetailDirectly(t *testing.T) {
 	m, _, _ := newModel(t)
-	m = send(t, m, "enter") // section
-	m = send(t, m, "s")     // by score
+	m = send(t, m, "enter") // section (by score by default)
 	m = send(t, m, "enter") // -> request detail directly (highest score = r1)
 	if m.screen != screenRequestDetail {
 		t.Fatalf("by-score enter: screen=%v, want request detail", m.screen)

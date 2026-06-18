@@ -230,7 +230,7 @@ func (m Model) updateVhost(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) openSection(v *model.Vhost) {
 	m.vhost = v
-	m.mode = byPath
+	m.mode = byScore
 	m.pathGroups = v.PathGroups()
 	m.scoreReqs = v.ViolatedRequests()
 	m.sectionCur = 0

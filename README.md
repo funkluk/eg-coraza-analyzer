@@ -10,7 +10,11 @@ analyzed, and generate copy-pasteable `SecRule ... ctl:ruleRemoveTargetById=...`
 exceptions per vhost.
 
 CRS aggregation rules (`949*`, `959*`, `980*`) are hidden from the violation
-lists but their score is shown.
+lists but their score is shown. The inbound/outbound anomaly scores are read
+from rule **980170** (the CRS `reporting_level` correlation rule, logged for
+every request — its `detection` value), falling back to `949110`/`959*` for
+logs captured without `reporting_level`. The by-score and request lists show
+both **IN** and **OUT** columns.
 
 ## Build & run
 

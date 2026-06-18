@@ -121,6 +121,18 @@ func (g *PathGroup) TopScore() int {
 	return max
 }
 
+// TopOutboundScore is the highest outbound anomaly score among the group's
+// requests.
+func (g *PathGroup) TopOutboundScore() int {
+	max := 0
+	for _, r := range g.Requests {
+		if r.OutboundScore > max {
+			max = r.OutboundScore
+		}
+	}
+	return max
+}
+
 // Hits is the total number of rule violations across the group's requests.
 func (g *PathGroup) Hits() int {
 	n := 0
