@@ -109,6 +109,15 @@ func New(ds *model.Dataset, fp *model.FPSet, review *model.ReviewSet, rem *model
 // stdout after the program exits.
 func (m Model) FinalExport() string { return m.lastExport }
 
+// chartRequests is the scope for the right-pane score charts: the whole
+// (filtered) dataset on the vhost list, otherwise the selected vhost's requests.
+func (m Model) chartRequests() []*model.Request {
+	if m.vhost != nil && m.screen != screenVhost {
+		return m.vhost.Requests
+	}
+	return m.ds.Requests
+}
+
 func (m Model) Init() tea.Cmd { return nil }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -232,7 +241,7 @@ func (m *Model) openSection(v *model.Vhost) {
 	m.vhost = v
 	m.mode = byScore
 	m.pathGroups = v.PathGroups()
-	m.scoreReqs = v.ViolatedRequests()
+	m.scoreReqs = v.FlaggedRequests()
 	m.sectionCur = 0
 	m.screen = screenSection
 }

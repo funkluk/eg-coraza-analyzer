@@ -10,7 +10,17 @@ analyzed, and generate copy-pasteable `SecRule ... ctl:ruleRemoveTargetById=...`
 exceptions per vhost.
 
 CRS aggregation rules (`949*`, `959*`, `980*`) are hidden from the violation
-lists but their score is shown. The inbound/outbound anomaly scores are read
+lists but their score is shown.
+
+On a wide terminal the screen splits: the left pane is the navigable view and
+the right pane shows two vertical bar charts (inbound and outbound anomaly score
+→ number of requests). The charts follow the left context (all traffic on the
+vhost list, the selected vhost once entered) and the active IP filter. They
+exclude score 0, gap-fill every score from the lowest up to 50 (extending to 100
+when higher scores exist) with a final `100+` bucket, label the x-axis every 5,
+show a y-axis scale, and cap the y-axis so a single spike doesn't flatten the
+other bars (very wide score ranges fall back to 5-point bins). The charts
+auto-hide when the terminal is too narrow. The inbound/outbound anomaly scores are read
 from rule **980170** (the CRS `reporting_level` correlation rule, logged for
 every request — its `detection` value), falling back to `949110`/`959*` for
 logs captured without `reporting_level`. The by-score and request lists show
@@ -44,7 +54,7 @@ Vhosts ─enter→ Section ─enter→ Requests ─enter→ Request detail
 | Screen         | Keys                                                                       |
 |----------------|----------------------------------------------------------------------------|
 | All            | `↑/↓` `j/k` move · `enter`/`→` open · `esc`/`←` back · `/` filter · `g` export · `q` quit |
-| Vhosts         | columns: VIOLATED / CLEAN / TOTAL requests                                  |
+| Vhosts         | columns: FLAGGED / CLEAN / TOTAL requests (flagged = has a rule violation or anomaly score) |
 | Section        | `s` toggle **by path** ⇄ **by anomaly score**                              |
 | Request list   | one row per request; columns SCORE / METHOD / URI / VIOL / RESP            |
 | Request detail | per-request fields + one row per violation (rule, PL, category, match, data)|

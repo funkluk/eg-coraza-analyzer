@@ -25,6 +25,35 @@ func (m Model) View() string {
 	if m.width == 0 {
 		return "loading..."
 	}
+	// Reserve space for the chart pane on a wide terminal so the detail view can
+	// use the remaining width (and only truncate the message when it must).
+	chartReserve := 0
+	if m.width >= 120 && m.height >= 12 {
+		chartReserve = m.width * 2 / 5
+		if chartReserve < 40 {
+			chartReserve = 40
+		}
+		if chartReserve > 72 {
+			chartReserve = 72
+		}
+	}
+	avail := m.width
+	if chartReserve > 0 {
+		avail = m.width - chartReserve - 2
+	}
+
+	left := m.leftView(avail)
+	// Attach the score charts on the right when there's room; otherwise show the
+	// left view full-width (auto-hide).
+	chartW := m.width - lipgloss.Width(left) - 2
+	if chartW >= 28 && m.height >= 12 {
+		right := renderChartPane(m.chartRequests(), chartW, m.height)
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right)
+	}
+	return left
+}
+
+func (m Model) leftView(avail int) string {
 	switch m.screen {
 	case screenVhost:
 		return m.viewVhost()
@@ -33,7 +62,7 @@ func (m Model) View() string {
 	case screenRequests:
 		return m.viewRequests()
 	case screenRequestDetail:
-		return m.viewRequestDetail()
+		return m.viewRequestDetail(avail)
 	case screenExport:
 		return m.viewExport()
 	}
@@ -185,7 +214,7 @@ func respText(r *model.Request) string {
 
 func (m Model) viewVhost() string {
 	title := fmt.Sprintf("WAF Analyzer — vhosts   (%d requests total)", m.ds.TotalRequests())
-	header := "  " + fmt.Sprintf("%-45s %9s %9s %9s", "VHOST", "VIOLATED", "CLEAN", "TOTAL")
+	header := "  " + fmt.Sprintf("%-45s %9s %9s %9s", "VHOST", "FLAGGED", "CLEAN", "TOTAL")
 
 	var lines []string
 	if len(m.ds.Vhosts) == 0 {
@@ -194,7 +223,7 @@ func (m Model) viewVhost() string {
 	start, end := window(len(m.ds.Vhosts), m.vhostCur, m.contentRows(true))
 	for i := start; i < end; i++ {
 		v := m.ds.Vhosts[i]
-		cols := fmt.Sprintf("%-45s %9d %9d %9d", truncate(v.Name, 45), v.Violated(), v.Clean(), v.Total())
+		cols := fmt.Sprintf("%-45s %9d %9d %9d", truncate(v.Name, 45), v.Flagged(), v.Clean(), v.Total())
 		lines = append(lines, listLine(i == m.vhostCur, false, "", cols))
 	}
 	footer := "↑/↓ move · enter open · / filter · g export · q quit   |   " + m.counts()
@@ -208,8 +237,8 @@ func (m Model) viewSection() string {
 	if m.mode == byScore {
 		modeName = "by anomaly score"
 	}
-	title := fmt.Sprintf("%s — %s   (total %d · violated %d · clean %d)",
-		truncate(m.vhost.Name, 40), modeName, m.vhost.Total(), m.vhost.Violated(), m.vhost.Clean())
+	title := fmt.Sprintf("%s — %s   (total %d · flagged %d · clean %d)",
+		truncate(m.vhost.Name, 40), modeName, m.vhost.Total(), m.vhost.Flagged(), m.vhost.Clean())
 
 	var header string
 	var lines []string
@@ -287,19 +316,31 @@ func (m Model) viewRequests() string {
 
 // ── Request-detail screen (one request's violations) ────────────────────────
 
-func (m Model) viewRequestDetail() string {
+func (m Model) viewRequestDetail(width int) string {
 	r := m.detailReq
-	title := fmt.Sprintf("%s — %s", truncate(r.Method+" "+r.URI, 60), respText(r))
+	// Column layout: cursor(2) + box(4) + rule(9) + PL(4) + category(catW), then
+	// the message fills the remaining width; everything truncates only to fit.
+	const catW = 24
+	msgW := width - (2 + 4 + 9 + 4 + catW)
+	if msgW < 20 {
+		msgW = 20
+	}
+	valW := width - 15 // label prefix is "  <11-wide key>: "
+	if valW < 20 {
+		valW = 20
+	}
+
+	title := fmt.Sprintf("%s — %s", truncate(r.Method+" "+r.URI, max0(width-8)), respText(r))
 
 	analyzed := "no"
 	if m.review.IsAnalyzed(r) {
 		analyzed = markStyle.Render("yes")
 	}
 	info := []string{
-		label("Vhost", r.Vhost),
-		label("URI", r.URI),
+		label("Vhost", truncate(r.Vhost, valW)),
+		label("URI", truncate(r.URI, valW)),
 		label("Client", r.ClientIP),
-		label("Request-ID", r.ID),
+		label("Request-ID", truncate(r.ID, valW)),
 		label("Score", fmt.Sprintf("inbound %d · outbound %d", r.InboundScore, r.OutboundScore)),
 		label("Analyzed", analyzed),
 		label("Violations", fmt.Sprintf("%d", len(r.Violations))),
@@ -316,10 +357,10 @@ func (m Model) viewRequestDetail() string {
 
 	body := append([]string{}, info...)
 	body = append(body, "")
-	body = append(body, headerStyle.Render("  "+fmt.Sprintf("%-4s%-9s%-4s%-24s%s", "FP", "RULE", "PL", "CATEGORY", "MESSAGE")))
+	body = append(body, headerStyle.Render("  "+fmt.Sprintf("%-4s%-9s%-4s%-*s%s", "FP", "RULE", "PL", catW, "CATEGORY", "MESSAGE")))
 
-	avail := m.contentRows(false) - len(body)
-	pairs := avail / 2
+	rows := m.contentRows(false) - len(body)
+	pairs := rows / 2
 	start, end := window(len(r.Violations), m.detailCur, pairs)
 	for i := start; i < end; i++ {
 		v := r.Violations[i]
@@ -328,7 +369,7 @@ func (m Model) viewRequestDetail() string {
 			box = "[✓]"
 		}
 		plstr := fmt.Sprintf("PL%d", v.Paranoia)
-		main := fmt.Sprintf("%-4s%-9s%-4s%-24s%s", box, v.RuleID, plstr, truncate(v.Category, 23), truncate(v.Message, 40))
+		main := fmt.Sprintf("%-4s%-9s%-4s%-*s%s", box, v.RuleID, plstr, catW, truncate(v.Category, catW-1), truncate(v.Message, msgW))
 		if i == m.detailCur {
 			main = cursorStyle.Render("▸ " + main)
 		} else {
@@ -344,7 +385,7 @@ func (m Model) viewRequestDetail() string {
 		} else {
 			detail = fmt.Sprintf("match %s · %s", target, detail)
 		}
-		body = append(body, main, dimStyle.Render("      "+truncate(detail, max0(m.width-8))))
+		body = append(body, main, dimStyle.Render("      "+truncate(detail, max0(width-6))))
 	}
 	footer := "↑/↓ · f viol FP · F req FP · A path FP · b body-handling · space analyzed · esc back · g export | " + m.counts()
 	return m.frame(title, "", body, footer)

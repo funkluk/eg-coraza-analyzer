@@ -64,7 +64,7 @@ func TestNavigatePathDrilldown(t *testing.T) {
 	if m.screen != screenVhost {
 		t.Fatalf("start screen = %v, want vhost", m.screen)
 	}
-	if !strings.Contains(m.View(), "VIOLATED") || !strings.Contains(m.View(), "TOTAL") {
+	if !strings.Contains(m.View(), "FLAGGED") || !strings.Contains(m.View(), "TOTAL") {
 		t.Errorf("vhost view missing column headers")
 	}
 

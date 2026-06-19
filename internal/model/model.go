@@ -63,48 +63,65 @@ type Request struct {
 // HasViolations reports whether the request triggered any non-aggregation rule.
 func (r *Request) HasViolations() bool { return len(r.Violations) > 0 }
 
+// Listed reports whether the request should appear in the lists/charts: it
+// either triggered a rule or carries a non-zero anomaly score (inbound or
+// outbound). A request with an outbound score but no individual rule still
+// matters, so it is not treated as "clean".
+func (r *Request) Listed() bool {
+	return len(r.Violations) > 0 || r.InboundScore > 0 || r.OutboundScore > 0
+}
+
+// TopScore is the higher of the request's inbound and outbound anomaly scores.
+func (r *Request) TopScore() int {
+	if r.OutboundScore > r.InboundScore {
+		return r.OutboundScore
+	}
+	return r.InboundScore
+}
+
 // Vhost groups all requests for one requested_server_name.
 type Vhost struct {
 	Name     string
 	Requests []*Request
 }
 
-// Total is the number of requests seen for this vhost (violated + clean).
+// Total is the number of requests seen for this vhost (flagged + clean).
 func (v *Vhost) Total() int { return len(v.Requests) }
 
-// Violated is the number of requests with at least one non-aggregation rule hit.
-func (v *Vhost) Violated() int {
+// Flagged is the number of requests that triggered a rule or carry an anomaly
+// score (i.e. the requests shown in the lists; see Request.Listed).
+func (v *Vhost) Flagged() int {
 	n := 0
 	for _, r := range v.Requests {
-		if r.HasViolations() {
+		if r.Listed() {
 			n++
 		}
 	}
 	return n
 }
 
-// Clean is the number of requests with no violations.
-func (v *Vhost) Clean() int { return v.Total() - v.Violated() }
+// Clean is the number of requests with no violations and no anomaly score.
+func (v *Vhost) Clean() int { return v.Total() - v.Flagged() }
 
-// ViolatedRequests returns only the requests that triggered a rule, sorted by
-// inbound anomaly score descending (ties broken by violation count).
-func (v *Vhost) ViolatedRequests() []*Request {
+// FlaggedRequests returns the listed requests sorted by anomaly score
+// (the higher of inbound/outbound) descending, ties broken by violation count.
+func (v *Vhost) FlaggedRequests() []*Request {
 	var out []*Request
 	for _, r := range v.Requests {
-		if r.HasViolations() {
+		if r.Listed() {
 			out = append(out, r)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].InboundScore != out[j].InboundScore {
-			return out[i].InboundScore > out[j].InboundScore
+		if out[i].TopScore() != out[j].TopScore() {
+			return out[i].TopScore() > out[j].TopScore()
 		}
 		return len(out[i].Violations) > len(out[j].Violations)
 	})
 	return out
 }
 
-// PathGroup aggregates violated requests that share a URI path.
+// PathGroup aggregates flagged requests that share a URI path.
 type PathGroup struct {
 	Path     string
 	Requests []*Request
@@ -142,13 +159,13 @@ func (g *PathGroup) Hits() int {
 	return n
 }
 
-// PathGroups groups the vhost's violated requests by URI path, sorted by number
-// of violated requests descending (ties broken by total hits).
+// PathGroups groups the vhost's flagged requests by URI path, sorted by number
+// of flagged requests descending (ties broken by total hits).
 func (v *Vhost) PathGroups() []*PathGroup {
 	byPath := map[string]*PathGroup{}
 	var order []string
 	for _, r := range v.Requests {
-		if !r.HasViolations() {
+		if !r.Listed() {
 			continue
 		}
 		g, ok := byPath[r.URI]
@@ -172,12 +189,12 @@ func (v *Vhost) PathGroups() []*PathGroup {
 	return groups
 }
 
-// GroupForPath returns a PathGroup of this vhost's violated requests on the
+// GroupForPath returns a PathGroup of this vhost's flagged requests on the
 // given URI path (used for "mark all on path" from the by-score view).
 func (v *Vhost) GroupForPath(path string) *PathGroup {
 	g := &PathGroup{Path: path}
 	for _, r := range v.Requests {
-		if r.HasViolations() && r.URI == path {
+		if r.Listed() && r.URI == path {
 			g.Requests = append(g.Requests, r)
 		}
 	}
@@ -193,7 +210,7 @@ type Dataset struct {
 // TotalRequests is the count of all requests across all vhosts.
 func (d *Dataset) TotalRequests() int { return len(d.Requests) }
 
-// Build groups requests into vhosts, sorting vhosts by violated-request count
+// Build groups requests into vhosts, sorting vhosts by flagged-request count
 // descending.
 func Build(requests []*Request) *Dataset {
 	byVhost := map[string]*Vhost{}
@@ -216,7 +233,7 @@ func Build(requests []*Request) *Dataset {
 		vhosts = append(vhosts, byVhost[n])
 	}
 	sort.SliceStable(vhosts, func(i, j int) bool {
-		return vhosts[i].Violated() > vhosts[j].Violated()
+		return vhosts[i].Flagged() > vhosts[j].Flagged()
 	})
 	return &Dataset{Requests: requests, Vhosts: vhosts}
 }
