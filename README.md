@@ -98,6 +98,11 @@ The export directive de-duplication mirrors the logic in
 
 ### Special-cased rules
 
+A violation Coraza could not attribute to a variable (no match name, or
+`UNKNOWN`) has no target to remove, so the rule itself is dropped for the path
+with `ctl:ruleRemoveById=<id>`; that also supersedes any target-specific
+directive for the same rule.
+
 Some rules need a different exception than disabling a target:
 
 - **911100** (method enforcement) — instead of `ctl:ruleRemoveTargetById`, the

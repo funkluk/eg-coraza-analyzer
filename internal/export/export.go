@@ -20,12 +20,27 @@ const methodEnforcementRule = "911100"
 // defaultAllowedMethods is the CRS default tx.allowed_methods value.
 var defaultAllowedMethods = []string{"GET", "HEAD", "POST", "OPTIONS"}
 
+// targetCollection returns the collection a target removal can name, or "" when
+// the violation has none. Coraza logs "UNKNOWN" when it cannot attribute the
+// match to a variable, which is no more usable than an empty name.
+func targetCollection(v model.Violation) string {
+	name := strings.TrimSpace(v.Match.Name)
+	if strings.EqualFold(name, "UNKNOWN") {
+		return ""
+	}
+	return name
+}
+
 // directives builds the ordered seclang directives for one path's marked
 // violations.
 //
 //   - Rule 911100 (method enforcement) is handled specially: the offending
 //     methods (from match.value) are added to the defaults in a single
 //     setvar:'tx.allowed_methods=...' directive.
+//   - A violation without a usable match target (Coraza logged no variable, or
+//     "UNKNOWN") has no target to remove, so the rule itself is removed with
+//     ctl:ruleRemoveById. That covers the whole rule, so the target-specific
+//     directives for the same rule id are dropped.
 //   - Every other (ruleID, collection, key) becomes a ctl:ruleRemoveTargetById
 //     directive, emitted at most once. If a (ruleID, collection) appears with an
 //     empty key (a broad target removal), the key-specific variants for that
@@ -57,13 +72,21 @@ func directives(viols []model.Violation) []string {
 		out = append(out, "setvar:'tx.allowed_methods="+strings.Join(methods, " ")+"'")
 	}
 
+	// Rules with no usable target: the whole rule goes, so its target-specific
+	// directives are redundant.
+	whole := map[string]bool{}
 	broad := map[[2]string]bool{}
 	for _, v := range viols {
 		if v.RuleID == methodEnforcementRule {
 			continue
 		}
-		if v.Match.Name != "" && v.Match.Key == "" {
-			broad[[2]string{v.RuleID, v.Match.Name}] = true
+		name := targetCollection(v)
+		if name == "" {
+			whole[v.RuleID] = true
+			continue
+		}
+		if v.Match.Key == "" {
+			broad[[2]string{v.RuleID, name}] = true
 		}
 	}
 
@@ -73,14 +96,14 @@ func directives(viols []model.Violation) []string {
 			continue
 		}
 		rid := v.RuleID
-		name := v.Match.Name
+		name := targetCollection(v)
 		k := v.Match.Key
 
-		if name == "" {
+		if whole[rid] {
 			key := [3]string{rid, "", ""}
 			if !seen[key] {
 				seen[key] = true
-				out = append(out, "ctl:ruleRemoveTargetById="+rid)
+				out = append(out, "ctl:ruleRemoveById="+rid)
 			}
 			continue
 		}

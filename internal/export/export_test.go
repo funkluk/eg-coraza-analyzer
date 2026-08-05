@@ -69,6 +69,51 @@ func TestGenerateKeepsDistinctParams(t *testing.T) {
 	}
 }
 
+func TestGenerateNoTargetRemovesWholeRule(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/x",
+			v("920100", "", ""),        // Coraza logged no variable
+			v("920210", "UNKNOWN", ""), // ... or could not attribute one
+			v("942100", "ARGS_POST", "q"),
+		),
+	}
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 1000)
+
+	if !strings.Contains(out, "ctl:ruleRemoveById=920100") ||
+		!strings.Contains(out, "ctl:ruleRemoveById=920210") {
+		t.Errorf("targetless violations should use ruleRemoveById:\n%s", out)
+	}
+	if strings.Contains(out, "ruleRemoveTargetById=920100") ||
+		strings.Contains(out, "UNKNOWN") {
+		t.Errorf("no target means no ruleRemoveTargetById:\n%s", out)
+	}
+	// Rules with a real target are unaffected.
+	if !strings.Contains(out, "ctl:ruleRemoveTargetById=942100;ARGS_POST:q") {
+		t.Errorf("targeted rule should be untouched:\n%s", out)
+	}
+}
+
+func TestGenerateWholeRuleWinsOverTargets(t *testing.T) {
+	fp := model.NewFPSet()
+	// Same rule seen once without a target and once with one: removing the rule
+	// covers both, so the target directive must be dropped.
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/x",
+			v("920270", "ARGS", "q"),
+			v("920270", "", ""),
+		),
+	}
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 1000)
+
+	if n := strings.Count(out, "ctl:ruleRemoveById=920270"); n != 1 {
+		t.Errorf("want one ruleRemoveById=920270, got %d:\n%s", n, out)
+	}
+	if strings.Contains(out, "ruleRemoveTargetById=920270") {
+		t.Errorf("target directive is redundant once the rule is removed:\n%s", out)
+	}
+}
+
 func TestGenerateNoMarks(t *testing.T) {
 	ds := model.Build(nil)
 	out := Generate(ds, model.NewFPSet(), model.NewRemediationSet(), 1000)
