@@ -158,6 +158,71 @@ func TestGenerateContentTypePlusOtherRule(t *testing.T) {
 	}
 }
 
+// vHdr builds a 920450/920451 restricted-header violation for the given header.
+func vHdr(rule, header string) model.Violation {
+	return model.Violation{RuleID: rule, Match: model.Match{Name: "REQUEST_HEADERS_NAMES", Key: header, Value: header}}
+}
+
+func TestGenerateRestrictedHeaderChained(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/bar", vHdr("920450", "x-http-method-override")),
+	}
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 200)
+
+	if !strings.Contains(out, `SecRule &REQUEST_HEADERS:x-http-method-override "@ge 1" "id:200,phase:1,pass,t:none,nolog,chain"`) {
+		t.Errorf("missing chained restricted-header rule:\n%s", out)
+	}
+	if !strings.Contains(out, `    SecRule REQUEST_URI "@beginsWith /bar" "t:none,ctl:ruleRemoveById=920450"`) {
+		t.Errorf("missing chained child with ruleRemoveById:\n%s", out)
+	}
+	if strings.Contains(out, "ruleRemoveTargetById=920450") {
+		t.Errorf("920450 must not use ruleRemoveTargetById:\n%s", out)
+	}
+}
+
+func TestGenerateRestrictedHeaderGroupsRulesPerHeader(t *testing.T) {
+	fp := model.NewFPSet()
+	// Same header hit at PL1 and PL2, plus a second header -> two chained rules.
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/bar",
+			vHdr("920450", "x-http-method-override"),
+			vHdr("920451", "x-http-method-override"),
+			vHdr("920450", "x-forwarded-host"),
+		),
+	}
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 200)
+
+	if n := strings.Count(out, "&REQUEST_HEADERS:"); n != 2 {
+		t.Errorf("want 2 chained header rules, got %d:\n%s", n, out)
+	}
+	if !strings.Contains(out, "t:none,ctl:ruleRemoveById=920450,ctl:ruleRemoveById=920451") {
+		t.Errorf("both rule ids should be removed in one chain:\n%s", out)
+	}
+	if !strings.Contains(out, `&REQUEST_HEADERS:x-forwarded-host "@ge 1" "id:200,`) ||
+		!strings.Contains(out, `&REQUEST_HEADERS:x-http-method-override "@ge 1" "id:201,`) {
+		t.Errorf("headers should be sorted with increasing ids:\n%s", out)
+	}
+}
+
+func TestGenerateRestrictedHeaderPlusOtherRule(t *testing.T) {
+	fp := model.NewFPSet()
+	reqs := []*model.Request{
+		markedReq(fp, "h1", "/bar",
+			vHdr("920450", "x-http-method-override"),
+			v("942100", "ARGS_POST", "q"),
+		),
+	}
+	out := Generate(model.Build(reqs), fp, model.NewRemediationSet(), 200)
+
+	if !strings.Contains(out, `SecRule REQUEST_URI "@beginsWith /bar" "phase:1,nolog,pass,id:200,ctl:ruleRemoveTargetById=942100;ARGS_POST:q"`) {
+		t.Errorf("ordinary rule should keep the main REQUEST_URI form:\n%s", out)
+	}
+	if !strings.Contains(out, `&REQUEST_HEADERS:x-http-method-override "@ge 1" "id:201,`) {
+		t.Errorf("missing chained header rule with next id:\n%s", out)
+	}
+}
+
 func TestGenerateMethodPlusOtherRule(t *testing.T) {
 	fp := model.NewFPSet()
 	reqs := []*model.Request{

@@ -9,6 +9,21 @@ const ContentTypeRule = "920420"
 // also handled specially in the export.
 const MethodEnforcementRule = "911100"
 
+// RestrictedHeaderRulePL1 / PL2 are CRS 920450 / 920451 ("HTTP header is
+// restricted by policy"). Removing the target would disable the check for every
+// restricted header, so the export instead removes the rule only for requests
+// that actually carry the offending header (chained on &REQUEST_HEADERS:<hdr>).
+const (
+	RestrictedHeaderRulePL1 = "920450"
+	RestrictedHeaderRulePL2 = "920451"
+)
+
+// IsRestrictedHeaderRule reports whether a rule id is one of the restricted
+// header rules.
+func IsRestrictedHeaderRule(ruleID string) bool {
+	return ruleID == RestrictedHeaderRulePL1 || ruleID == RestrictedHeaderRulePL2
+}
+
 // Remediation is the body-handling choice for a 920420 exception on a path.
 type Remediation int
 

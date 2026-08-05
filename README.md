@@ -117,3 +117,17 @@ Some rules need a different exception than disabling a target:
   ```
 
   (the last `ctl` is `ctl:requestBodyProcessor=<PROC>` or `ctl:requestBodyAccess=off`).
+
+- **920450** (PL1) & **920451** (PL2) (HTTP header restricted by policy) —
+  removing the target would disable the check for *all* restricted headers, so
+  the rule is removed only for requests that actually carry the offending header
+  (taken from the violation's `match.key`). The export emits a **chained** rule
+  per offending header; if both PL1 and PL2 fired for the same header, both ids
+  are removed in the same chain:
+
+  ```
+  SecRule &REQUEST_HEADERS:x-http-method-override "@ge 1" "id:N,phase:1,pass,t:none,nolog,chain"
+      SecRule REQUEST_URI "@beginsWith /path" "t:none,ctl:ruleRemoveById=920450"
+  ```
+
+  No extra input is needed — marking the violation false-positive is enough.

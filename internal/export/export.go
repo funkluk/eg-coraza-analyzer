@@ -107,9 +107,20 @@ func contentTypeBase(value string) string {
 	return strings.TrimSpace(strings.SplitN(value, ";", 2)[0])
 }
 
+// restrictedHeaderName returns the offending header of a 920450/920451
+// violation. Coraza reports it as the match key of REQUEST_HEADERS_NAMES; the
+// matched value carries the same name, so it serves as fallback.
+func restrictedHeaderName(v model.Violation) string {
+	if h := strings.TrimSpace(v.Match.Key); h != "" {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(strings.TrimSpace(v.Match.Value))
+}
+
 // Generate renders the seclang exceptions for all marked false positives.
 // SecRule ids auto-increment from startID. Returns a friendly message if
-// nothing is marked.
+// nothing is marked. Rules 920420 and 920450/920451 get their own chained
+// rules; everything else goes through directives().
 func Generate(ds *model.Dataset, fp *model.FPSet, rem *model.RemediationSet, startID int) string {
 	var b strings.Builder
 	id := startID
@@ -137,16 +148,29 @@ func Generate(ds *model.Dataset, fp *model.FPSet, rem *model.RemediationSet, sta
 
 		fmt.Fprintf(&b, "# vhost: %s\n", vh.Name)
 		for _, p := range paths {
-			// Separate 920420 (handled via a chained content-type rule) from
-			// the ordinary target-removal rules.
+			// Separate the rules that need their own chained rule (920420 by
+			// content-type, 920450/920451 by header name) from the ordinary
+			// target-removal rules.
 			var rest []model.Violation
 			cts := map[string]bool{}
+			hdrRules := map[string]map[string]bool{} // header -> rule ids
 			for _, v := range byPath[p] {
-				if v.RuleID == model.ContentTypeRule {
+				switch {
+				case v.RuleID == model.ContentTypeRule:
 					cts[contentTypeBase(v.Match.Value)] = true
-					continue
+				case model.IsRestrictedHeaderRule(v.RuleID):
+					h := restrictedHeaderName(v)
+					if h == "" {
+						rest = append(rest, v) // nothing to chain on
+						continue
+					}
+					if hdrRules[h] == nil {
+						hdrRules[h] = map[string]bool{}
+					}
+					hdrRules[h][v.RuleID] = true
+				default:
+					rest = append(rest, v)
 				}
-				rest = append(rest, v)
 			}
 
 			if dirs := directives(rest); len(dirs) > 0 {
@@ -171,6 +195,28 @@ func Generate(ds *model.Dataset, fp *model.FPSet, rem *model.RemediationSet, sta
 						"SecRule REQUEST_HEADERS:Content-Type \"@beginsWith %s\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n"+
 							"    SecRule REQUEST_URI \"@beginsWith %s\" \"t:none,ctl:ruleRemoveById=%s,%s\"\n",
 						ct, id, p, model.ContentTypeRule, ctl)
+					id++
+				}
+			}
+
+			// One chained rule per offending restricted header, removing only
+			// the rule(s) that fired for it.
+			if len(hdrRules) > 0 {
+				var hdrs []string
+				for h := range hdrRules {
+					hdrs = append(hdrs, h)
+				}
+				sort.Strings(hdrs)
+				for _, h := range hdrs {
+					var rids []string
+					for rid := range hdrRules[h] {
+						rids = append(rids, "ctl:ruleRemoveById="+rid)
+					}
+					sort.Strings(rids)
+					fmt.Fprintf(&b,
+						"SecRule &REQUEST_HEADERS:%s \"@ge 1\" \"id:%d,phase:1,pass,t:none,nolog,chain\"\n"+
+							"    SecRule REQUEST_URI \"@beginsWith %s\" \"t:none,%s\"\n",
+						h, id, p, strings.Join(rids, ","))
 					id++
 				}
 			}
